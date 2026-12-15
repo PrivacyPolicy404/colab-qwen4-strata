@@ -136,17 +136,22 @@ SSH_OPTS=(
 
 # 4. Subir archivos necesarios al runtime de Colab (con reintento breve si el kernel recién arranca)
 echo "[local] Creando directorio remoto ${REMOTE_DIR} y subiendo scripts..."
+# Uso: run_with_timeout SEGUNDOS COMANDO [ARGS...]
+run_with_timeout() {
+  python3 -c 'import os, signal, sys; signal.alarm(int(sys.argv[1])); os.execvp(sys.argv[2], sys.argv[2:])' "$@"
+}
+
 exec_with_retry() {
   local attempt=1
   while [[ ${attempt} -le 4 ]]; do
-    if timeout 25 "${COLAB_BIN}" exec -s "${COLAB_SESSION}" --timeout 20 <<< "$1" >/dev/null 2>&1; then
+    if run_with_timeout 25 "${COLAB_BIN}" exec -s "${COLAB_SESSION}" --timeout 20 <<< "$1" >/dev/null 2>&1; then
       return 0
     fi
     echo "[local] Esperando que el kernel de Colab termine de iniciar (intento ${attempt}/4)..."
     sleep 3
     attempt=$((attempt + 1))
   done
-  timeout 30 "${COLAB_BIN}" exec -s "${COLAB_SESSION}" --timeout 25 <<< "$1" >/dev/null
+  run_with_timeout 30 "${COLAB_BIN}" exec -s "${COLAB_SESSION}" --timeout 25 <<< "$1" >/dev/null
 }
 
 exec_with_retry "import os; os.makedirs('${REMOTE_DIR}', exist_ok=True)"
