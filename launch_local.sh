@@ -27,8 +27,8 @@ KV_FORMAT="${KV_FORMAT:-int8}"
 PLE_QUANT="${PLE_QUANT:-q8}"
 STRATA_VISION="${STRATA_VISION:-on}"
 STRATA_DRAFT_VOCAB="${STRATA_DRAFT_VOCAB:-latin}"
-STRATA_PARALLEL="${STRATA_PARALLEL:-4}"
-STRATA_BATCH_MTP="${STRATA_BATCH_MTP:-1}"
+STRATA_PARALLEL="${STRATA_PARALLEL:-1}"
+STRATA_BATCH_MTP="${STRATA_BATCH_MTP:-0}"
 STRATA_EFFORT="${STRATA_EFFORT:-high}"
 STRATA_KV_STREAMING="${STRATA_KV_STREAMING:-}"
 STRATA_PORT="${STRATA_PORT:-8081}"
@@ -37,6 +37,7 @@ REMOTE_PROXY_PORT="${REMOTE_PROXY_PORT:-8082}"
 HF_TOKEN="${HF_TOKEN:-}"
 COLAB_SESSION="${COLAB_SESSION:-qwen4-strata-l4}"
 COLAB_GPU="${COLAB_GPU:-L4}"
+COLAB_ASSIGN_PROXY="${COLAB_ASSIGN_PROXY:-auto}"
 STRATA_EXTRA_ARGS="${STRATA_EXTRA_ARGS:-}"
 REMOTE_DIR="/content/colab-qwen4-strata"
 
@@ -114,13 +115,105 @@ handle_interrupt() {
 
 trap handle_interrupt INT TERM
 
-# 3. Provisionar (o reutilizar) instancia GPU (${COLAB_GPU})
+resolve_assign_proxy() {
+  case "${COLAB_ASSIGN_PROXY}" in
+    ""|none|off|NONE|OFF)
+      return 0
+      ;;
+    auto|AUTO)
+      if timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/1080' 2>/dev/null; then
+        echo "socks5h://127.0.0.1:1080"
+      fi
+      ;;
+    *)
+      echo "${COLAB_ASSIGN_PROXY}"
+      ;;
+  esac
+}
+
+adopt_existing_runtime() {
+  local colab_py
+  colab_py="$(dirname "${COLAB_BIN}")/python"
+  if [[ ! -x "${colab_py}" ]]; then
+    colab_py="python3"
+  fi
+  "${colab_py}" - "${COLAB_SESSION}" "${COLAB_GPU}" <<'PYEOF'
+import sys
+try:
+    from colab_cli.common import state
+    from colab_cli.state import SessionState
+except Exception:
+    sys.exit(2)
+
+session_name = sys.argv[1]
+target_gpu = sys.argv[2].upper()
+
+local_sessions, assignments = state.sync_sessions()
+if session_name in local_sessions:
+    print(f"EXISTING:{local_sessions[session_name].endpoint}")
+    sys.exit(0)
+
+tracked = {s.endpoint for s in local_sessions.values()}
+for a in assignments:
+    if a.endpoint in tracked:
+        continue
+    if a.accelerator.value.upper() == target_gpu:
+        s = SessionState(
+            name=session_name,
+            token=a.runtime_proxy_info.token,
+            url=a.runtime_proxy_info.url,
+            endpoint=a.endpoint,
+            token_expires_at=a.runtime_proxy_info.expires_at(),
+            variant=a.variant.name,
+            accelerator=a.accelerator.value,
+            machine_shape=a.machine_shape.name,
+        )
+        state.store.add(s)
+        state.history.log_event(
+            session_name,
+            "session_created",
+            {
+                "endpoint": a.endpoint,
+                "variant": a.variant.name,
+                "accelerator": a.accelerator.value,
+                "machine_shape": a.machine_shape.name,
+                "adopted": True,
+            },
+        )
+        print(f"ADOPTED:{a.endpoint}")
+        sys.exit(0)
+
+sys.exit(2)
+PYEOF
+}
+
+# 3. Provisionar (o reutilizar/adoptar) instancia GPU (${COLAB_GPU})
 echo "[local] Verificando sesión Colab '${COLAB_SESSION}' (GPU ${COLAB_GPU})..."
-if "${COLAB_BIN}" sessions 2>/dev/null | grep -Fq "${COLAB_SESSION}"; then
-  echo "[local] Sesión '${COLAB_SESSION}' ya existe; reutilizando."
+ADOPT_STATUS="$(adopt_existing_runtime 2>/dev/null || true)"
+if [[ "${ADOPT_STATUS}" == EXISTING:* ]]; then
+  echo "[local] Sesión '${COLAB_SESSION}' ya existe (${ADOPT_STATUS#EXISTING:}); reutilizando."
+elif [[ "${ADOPT_STATUS}" == ADOPTED:* ]]; then
+  echo "[local] Runtime ${COLAB_GPU} activo encontrado en tu cuenta (${ADOPT_STATUS#ADOPTED:}); adoptado como '${COLAB_SESSION}'."
 else
   echo "[local] Creando nueva sesión '${COLAB_SESSION}' con GPU ${COLAB_GPU}..."
-  "${COLAB_BIN}" new -s "${COLAB_SESSION}" --gpu "${COLAB_GPU}"
+  ASSIGN_PROXY="$(resolve_assign_proxy)"
+  ASSIGN_RETRIES="${COLAB_CLI_ASSIGN_RETRIES:-3}"
+  RETRY_BACKOFF="${COLAB_CLI_RETRY_BACKOFF:-10}"
+  if [[ -n "${ASSIGN_PROXY}" ]]; then
+    echo "[local] Usando proxy para asignación GPU: ${ASSIGN_PROXY}"
+    if ! COLAB_CLI_ASSIGN_RETRIES="${ASSIGN_RETRIES}" COLAB_CLI_RETRY_BACKOFF="${RETRY_BACKOFF}" \
+      HTTPS_PROXY="${ASSIGN_PROXY}" HTTP_PROXY="${ASSIGN_PROXY}" ALL_PROXY="${ASSIGN_PROXY}" \
+      "${COLAB_BIN}" new -s "${COLAB_SESSION}" --gpu "${COLAB_GPU}"; then
+      echo "[local] TIP: Si /tun/m/assign sigue devolviendo 503 (>30s), conectá una ${COLAB_GPU} en https://colab.research.google.com y relanzá launch_local.sh (la adopta automáticamente)." >&2
+      exit 1
+    fi
+  else
+    if ! COLAB_CLI_ASSIGN_RETRIES="${ASSIGN_RETRIES}" COLAB_CLI_RETRY_BACKOFF="${RETRY_BACKOFF}" \
+      "${COLAB_BIN}" new -s "${COLAB_SESSION}" --gpu "${COLAB_GPU}"; then
+      echo "[local] TIP: Si /tun/m/assign sigue devolviendo 503 (>30s), conectá una ${COLAB_GPU} en https://colab.research.google.com y relanzá launch_local.sh (la adopta automáticamente)." >&2
+      exit 1
+    fi
+  fi
   sleep 5
 fi
 

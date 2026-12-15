@@ -1,6 +1,6 @@
 # colab-qwen4-strata
 
-Levanta **Qwen4-35B-A3B** (256K de contexto, **visión**, **MTP speculative decoding**, **4 slots concurrentes** para subagentes en paralelo) sobre una **NVIDIA L4** de Google Colab usando [**Strata**](https://github.com/Niko1221/Strata), expuesto de forma segura en `http://127.0.0.1:8080/v1` vía túnel SSH y protegido por un **proxy watchdog** que apaga la VM automáticamente por inactividad o TTL máximo para no quemar Compute Units.
+Levanta **Qwen4-35B-A3B** (256K de contexto, **visión**, **MTP speculative decoding**, **caché de 4 conversaciones** para subagentes en paralelo) sobre una **NVIDIA L4** de Google Colab usando [**Strata**](https://github.com/Niko1221/Strata), expuesto de forma segura en `http://127.0.0.1:8080/v1` vía túnel SSH y protegido por un **proxy watchdog** que apaga la VM automáticamente por inactividad o TTL máximo para no quemar Compute Units.
 
 Pensado tanto para uso interactivo con [**Pi**](https://pi.dev) (comando de 1 palabra: `cpi`) como para actuar como **worker paralelo** orquestado por agentes como **Antigravity (Gemini 4 Neon)**, **Claude Code (Opus)** o **Codex**.
 
@@ -14,12 +14,12 @@ Pensado tanto para uso interactivo con [**Pi**](https://pi.dev) (comando de 1 pa
 | **Expertos en VRAM** | **100%** (`10,240 / 10,240` expertos residentes, 0 spill PCIe) |
 | **Contexto** | **`262,144` tokens (256K)** con KV `int8` |
 | **Visión** | **Activa** (`mmproj-Qwen4-35B-A3B-BF16.gguf`, ideal para debugging visual de juegos/UI) |
-| **Concurrencia** | **`--parallel 4`** + **`STRATA_BATCH_MTP=1`** (hasta 4 subagentes simultáneos con MTP) |
+| **Concurrencia** | **`--parallel 1`** + caché de **4 conversaciones** (11.5 GiB RAM + 32 GiB SSD): 4 workers en paralelo reusan **92–99%** del prompt en cada turno *(ver [Paralelismo](#paralelismo---parallel-1-vs-4))* |
 | **Razonamiento** | `off` / `low` / `high` *(default)* / `xhigh` (on-demand) |
 | **Arranque en frío** | ~4–5 min (descarga ~39.3 GB en **~115 s** con Xet + carga a VRAM ~2 min) |
 | **Prefill (warm)** | **`1,300 – 2,150 tok/s`** (11K tokens en ~5–6 s) |
-| **Decode (warm)** | **`50 – 80 tok/s`** por stream (**77 – 94%** aceptación MTP) |
-| **Consumo real** | **`~1.88 CU/hora`** de reloj (~105 h con 200 CU; 4 workers en paralelo ahorran ~3–4× CU) |
+| **Decode (warm)** | **`50 – 80 tok/s`** en prompts cortos; **`82 – 136 tok/s`** con 4 workers reales de 29K–48K tokens (**60 – 92%** aceptación MTP) |
+| **Consumo real** | **`~1.88 CU/hora`** de reloj (~105 h con 200 CU; agrupar 2–4 workers en una misma tanda amortiza el arranque y el idle) |
 | **Auto-shutdown** | Watchdog interno: apaga Strata + libera la VM tras `20 min` idle (sin contar healthchecks) o `3 h` TTL |
 
 ---
@@ -43,8 +43,8 @@ Tu PC (Linux / macOS)                                Google Colab (NVIDIA L4 · 
                                                      Strata Server (127.0.0.1:8081)
                                                        ├─ 10,240/10,240 expertos en VRAM (IQ3_S)
                                                        ├─ PLE ngram-Q8_0 (20.3 GiB en RAM, 0 VRAM)
-                                                       ├─ MTP (--draft-vocab latin, STRATA_BATCH_MTP=1)
-                                                       └─ Visión (mmproj-BF16) · 256K ctx · 4 slots
+                                                       ├─ MTP (--draft-vocab latin)
+                                                       └─ Visión (mmproj-BF16) · 256K ctx · caché 4 conversaciones
 ```
 
 > **¿Por qué el watchdog escucha en `:8082` dentro de Colab?** Porque Colab ocupa internamente su puerto `8080` para Jupyter. El túnel SSH mapea `127.0.0.1:8080 (tu PC) -> 127.0.0.1:8082 (Colab)`, así todos tus clientes locales siguen apuntando a `http://127.0.0.1:8080/v1`.
@@ -62,7 +62,7 @@ cd colab-qwen4-strata
 ```
 
 `./setup.sh` automáticamente:
-1. Crea `.venv/` e instala `google-colab-cli` + `aiohttp`.
+1. Crea `.venv/` e instala `google-colab-cli` + `aiohttp` + `pysocks`.
 2. Copia `config.env.example` → `config.env` (gitignored).
 3. Verifica (o genera) tu clave SSH `~/.ssh/id_ed25519` requerida por `colab ssh`.
 4. Instala el comando **`cpi`** en `~/.local/bin/cpi`.
@@ -113,7 +113,7 @@ Para que **cualquier agente en cualquier proyecto de tu PC** sepa que tiene este
 
 | Qué instala `./setup.sh` | Ruta global | Para qué sirve |
 | --- | --- | --- |
-| **Skill operativa (runbook completo)** | `~/.agents/skills/colab-qwen4-strata/SKILL.md` | Procedimiento exacto con tu ruta local real: cómo verificar `:8080`, prender la L4, despachar subagentes en paralelo (HTTP o `pi -p`), usar visión y apagar con `colab stop`. |
+| **Skill operativa (runbook completo)** | `~/.agents/skills/colab-qwen4-strata/SKILL.md` | Procedimiento exacto con tu ruta local real: cómo verificar `:8080`, prender la L4 (y qué hacer ante `HTTP 503`), despachar subagentes en paralelo, reiniciar Strata sin perder la VM, usar visión y apagar con `colab stop`. |
 | **Symlinks de la skill por agente** | `~/.claude/skills/colab-qwen4-strata`<br>`~/.codex/skills/colab-qwen4-strata`<br>`~/.pi/agent/skills/colab-qwen4-strata` | Permite que Claude Code, Codex, Pi y Antigravity (que lee `~/.agents/skills/` nativamente) descubran y carguen la skill bajo demanda desde cualquier repositorio. |
 | **Regla global liviana (~1.3 KB)** | `~/.agents/AGENTS.md` | Avisa al orquestador que existe el worker en Colab L4, sus reglas clave de eficiencia y que debe activar la skill `colab-qwen4-strata` antes de operarlo. |
 | **Enlaces globales por agente** | `~/.gemini/config/GEMINI.md` *(Antigravity)*<br>`~/.claude/CLAUDE.md` *(Claude Code)*<br>`~/.codex/AGENTS.md` *(Codex)*<br>`~/.pi/agent/AGENTS.md` *(sección agregada)* | Hace que el orquestador conozca el recurso automáticamente en cualquier carpeta sin tocar los `AGENTS.md` de cada proyecto *(nunca sobrescribe archivos globales ya existentes)*. |
@@ -122,7 +122,7 @@ Para que **cualquier agente en cualquier proyecto de tu PC** sepa que tiene este
 
 **Cómo aprovecha un orquestador esta skill global:**
 * **No enciende la L4 para trivialidades:** evita pagar ~4–5 min de arranque en frío por una sola pregunta corta.
-* **Despacha 2 a 4 workers en paralelo (`--parallel 4` + `STRATA_BATCH_MTP=1`):** como Colab cobra por **tiempo de reloj (~1.88 CU/h)** y no por tokens, correr 4 subagentes simultáneos (ej. 4 instancias de `pi -p --no-session --model colab-strata/qwen4-35b-a3b-gsq-rco-iq3_s ...`) ahorra **~3–4× Compute Units** y multiplica el throughput agregado.
+* **Despacha 2 a 4 workers en la misma tanda:** como Colab cobra por **tiempo de reloj (~1.88 CU/h)** y no por tokens, agrupar subtareas evita pagar arranques e idle repetidos. Strata atiende un turno a la vez pero mantiene las 4 conversaciones en caché, así que los turnos de cada worker son cortos (prefill <2 s, decode 80–135 tok/s). Preferir workers **interactivos** (por ejemplo `pi` en terminales persistentes como Herdr `hc run --bg`) sobre `pi -p` one-shot, para que queden visibles y reusen su caché.
 * **Calibra el esfuerzo (`reasoning_effort`):** manda `low` para tareas mecánicas (logs, búsquedas, describir capturas simples), `high` para coding/debugging normal y `xhigh` solo on-demand en bugs difíciles.
 * **Debugging visual automatizado:** puede pasar capturas de pantalla (`@captura.png` en Pi o `image_url` base64 en OpenAI API, idealmente ≤ 1080p) para detectar artefactos de UI o videojuegos.
 * **Cierra la VM al terminar el bloque:** ejecuta `colab stop -s qwen4-strata-l4` en lugar de dejar corriendo los 20 min de idle del watchdog.
@@ -170,12 +170,15 @@ Todas las variables son configurables en `config.env` o por entorno al ejecutar 
 | `KV_FORMAT` | `int8` | Formato KV cache (`int8`, `k8v4`, `q4_0`, `fp16`) |
 | `PLE_QUANT` | `q8` | Tabla n-gram PLE en RAM (`q8` = 21.8 GB; `bf16` = 41 GB en GGUF; `q4` = 11.5 GB en `.strata`) |
 | `STRATA_VISION` | `on` | `on` (descarga `mmproj-BF16` 0.90 GB) o `off` |
-| `STRATA_PARALLEL` | `4` | Slots concurrentes para subagentes en paralelo |
-| `STRATA_BATCH_MTP` | `1` | Activa MTP en los slots batch cuando `STRATA_PARALLEL > 1` |
+| `STRATA_PARALLEL` | `1` | Requests activos a la vez (`1` recomendado en L4; `4` es experimental, ver [Paralelismo](#paralelismo---parallel-1-vs-4)) |
+| `STRATA_BATCH_MTP` | `0` | Activa MTP en los slots batch cuando `STRATA_PARALLEL > 1` |
 | `STRATA_EFFORT` | `high` | Esfuerzo por defecto si el cliente no envía `reasoning_effort` (`off`, `low`, `high`, `xhigh`) |
 | `STRATA_DRAFT_VOCAB` | `latin` | Vocabulario del draft head MTP (`latin`, `en`, `cjk`, etc.) |
 | `IDLE_TIMEOUT_MIN` | `20` | Minutos sin inferencia para apagar automáticamente |
 | `HARD_TTL_HOURS` | `3` | Tope máximo de vida de la VM desde el arranque |
+| `COLAB_ASSIGN_PROXY` | `auto` | Proxy solo para `colab new`: `auto` usa un SOCKS5 en `127.0.0.1:1080` si existe; `off` o una URL `socks5h://...` |
+| `COLAB_CLI_ASSIGN_RETRIES` | `3` | Reintentos de `colab new` ante `HTTP 502/503/504` |
+| `COLAB_CLI_RETRY_BACKOFF` | `10` | Backoff base en segundos (exponencial: 10, 20, 40). No bajarlo mucho |
 
 ### Parámetros de Sampling Recomendados (Qwen4-35B-A3B)
 * **Thinking Mode (coding / agentes):** `temperature=1.0`, `top_p=0.95`, `top_k=20`, `min_p=0.0`, `presence_penalty=0.0`, `repetition_penalty=1.0`.
@@ -210,6 +213,38 @@ Correr tests locales del watchdog y parser de métricas:
 ./.venv/bin/python -m unittest discover -s . -p "test_*.py" -v
 ```
 
-* **`HTTP 503` al crear la L4:** Google Colab tiene un timeout de 30s en su proxy de asignación; si una VM fría tarda ~30.5s devuelve `503`. Esperá 15–30s y volvé a correr `./launch_local.sh` (o verificá haber conectado una L4 una vez desde la web).
+### `HTTP 503` al crear la L4 (bug conocido de `google-colab-cli`)
+
+`colab new` hace `POST /tun/m/assign`, y el frontend de Google corta esa request a los **~30.3 s** con una página HTML `503`. Si la asignación de la L4 tarda más (pasa sobre todo en horas pico), el CLI falla **aunque la misma cuenta conecte una L4 en ~10 s desde el navegador**. No es tu red, ni tu VPN, ni tu cuenta: está reportado upstream ([googlecolab/google-colab-cli#292](https://github.com/googlecolab/google-colab-cli/issues/292), [#273](https://github.com/googlecolab/google-colab-cli/issues/273)) y se resolvería cuando el CLI migre `assign()` a la Public API asíncrona (`colaboratory.googleapis.com/v1beta/runtimes`). Hasta diciembre 2026 la última versión en PyPI es `0.8.1` y todavía usa `/tun/m/assign`.
+
+**Qué hacer:**
+1. `launch_local.sh` ya reintenta 3 veces con backoff 10/20/40 s. Si sigue fallando, **no** pongas loops agresivos: reintentos rápidos contra `/tun/m/assign` pueden gatillar rate-limit temporal de la cuenta.
+2. **Rescate en 10 s (auto-adopción):** abrí [colab.research.google.com](https://colab.research.google.com), elegí **Entorno de ejecución → Cambiar tipo → GPU L4** y **Conectar**. Después volvé a correr `./launch_local.sh` (o `cpi`): detecta la L4 activa en tu cuenta (`GET /tun/m/assignments` trae endpoint + token), la registra como `qwen4-strata-l4` y sigue igual que siempre. Podés cerrar la pestaña del navegador **sin** "Desconectar y eliminar": `colab stop` y el watchdog la apagan como a cualquier otra sesión.
+3. *(Opcional)* `COLAB_ASSIGN_PROXY` permite sacar solo la asignación por otra salida de red (SOCKS5 en `127.0.0.1:1080`, por ejemplo `ssh -N -R 1080 <esta-maquina>` desde otra PC). Ojo: VPNs corporativas en *split tunnel* (Cloudflare One/WARP, etc.) normalmente **no** cambian la salida hacia Google, así que no ayudan con este 503.
+4. Si es la **primera vez** que la cuenta usa GPU paga, conectá una L4 una vez desde el navegador para aceptar los términos.
+
+### Paralelismo: `--parallel 1` vs `4`
+
+Medido en la L4 con `CONTEXT_LEN=262144`, `KV_FORMAT=int8` y 4 workers reales de Pi en paralelo:
+
+| Configuración | Prompts por worker | Decode por request | Prefill | Observaciones |
+| --- | --- | --- | --- | --- |
+| `STRATA_PARALLEL=4` + `STRATA_BATCH_MTP=1` | 12K–17K | **2–7 tok/s** | 78–155 tok/s | KV thrashing: Strata dejó solo `32768` celdas de KV en VRAM compartidas por los 4 slots y apagó el batch attention fusionado (`the KV streams, so attention keeps one launch per row`). Solo quedaron 2 GiB de VRAM libres. |
+| `STRATA_PARALLEL=1` *(default)* | 29K–48K | **82–136 tok/s** | prefill de 37–9,000 tokens nuevos en 0.6–11 s | Strata atiende un turno a la vez, pero `conversation_cache_slots=4` mantiene las 4 conversaciones en caché y cada turno reusa **92–99%** del prompt. 5.4 GiB de VRAM libres. |
+
+> [!NOTE]
+> Con Strata `0.2.32` / engine `0.1.81`, `strata launch` imprime `[!] Qwen4-35B-A3B answers one request at a time here, so --parallel 4 is not used`, pero el engine **sí** arma `--batch 4` (se ve en `/metrics` como `batch_slots: 4`). Verificá siempre `/metrics` en vez de confiar en ese cartel.
+
+`--parallel 4` sigue siendo interesante para workers con contextos cortos o con un contexto total menor (por ejemplo `CONTEXT_LEN=131072`) donde los 4 slots entren en el KV residente de VRAM, pero **todavía no está medido**: probalo con `STRATA_PARALLEL=4 STRATA_BATCH_MTP=1 CONTEXT_LEN=131072 ./launch_local.sh` y compará `decode_tok_s` en `/metrics`.
+
+### Reiniciar Strata sin perder la VM (ni volver a bajar los ~39 GB)
+
+Para cambiar flags de Strata con la L4 ya prendida:
+1. Cortá `launch_local.sh` con `Ctrl+C` y respondé **`n`** a "¿Apagar la VM?".
+2. `./.venv/bin/colab restart-kernel -s qwen4-strata-l4` (libera el bootstrap viejo; el disco `/content/models` queda intacto).
+3. Editá `config.env` y volvé a correr `./launch_local.sh`: reutiliza la sesión, saltea la descarga y recarga el modelo en ~2–3 min.
+
+### Otros
+
 * **Fallback sin SSH (`cloudflared`):** si una red corporativa bloquea WebSockets SSH, podés exponer `http://127.0.0.1:8082` desde Colab con un Quick Tunnel de `cloudflared` *(menos seguro que el túnel SSH local; usar solo como fallback)*.
 * **Privacidad:** `config.env` está en `.gitignore`; nunca commitees `HF_TOKEN`. Al correr en una cuenta personal de Google Colab, usalo para proyectos personales o código sin restricciones corporativas estrictas.

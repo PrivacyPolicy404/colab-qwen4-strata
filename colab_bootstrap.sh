@@ -27,8 +27,8 @@ KV_FORMAT="${KV_FORMAT:-int8}"
 PLE_QUANT="${PLE_QUANT:-q8}"
 STRATA_VISION="${STRATA_VISION:-on}"
 STRATA_DRAFT_VOCAB="${STRATA_DRAFT_VOCAB:-latin}"
-STRATA_PARALLEL="${STRATA_PARALLEL:-4}"
-STRATA_BATCH_MTP="${STRATA_BATCH_MTP:-1}"
+STRATA_PARALLEL="${STRATA_PARALLEL:-1}"
+STRATA_BATCH_MTP="${STRATA_BATCH_MTP:-0}"
 STRATA_EFFORT="${STRATA_EFFORT:-high}"
 STRATA_KV_STREAMING="${STRATA_KV_STREAMING:-}"
 STRATA_PORT="${STRATA_PORT:-8081}"
@@ -376,6 +376,8 @@ if [[ -n "${STRATA_PID}" ]]; then
 fi
 
 # 6. Lanzar watchdog_proxy.py en foreground (en REMOTE_PROXY_PORT, ya que Colab usa :8080 para Jupyter)
+pkill -f "watchdog_proxy.py" 2>/dev/null || true
+sleep 0.5
 echo "[bootstrap] 6/6 Iniciando watchdog_proxy.py en 127.0.0.1:${REMOTE_PROXY_PORT} -> 127.0.0.1:${STRATA_PORT}..."
 WATCHDOG_ARGS=(
   --listen-host 127.0.0.1

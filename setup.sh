@@ -76,7 +76,7 @@ if [[ "${SKIP_VENV}" -eq 0 ]]; then
     python3 -m venv "${REPO_DIR}/.venv"
   fi
   "${REPO_DIR}/.venv/bin/pip" install -q --upgrade pip
-  "${REPO_DIR}/.venv/bin/pip" install -q aiohttp google-colab-cli
+  "${REPO_DIR}/.venv/bin/pip" install -q aiohttp google-colab-cli pysocks
   echo "[setup] google-colab-cli instalado: $("${REPO_DIR}/.venv/bin/colab" version 2>/dev/null || echo 'ok')"
 fi
 
@@ -187,7 +187,7 @@ if install_agents:
     pointer_block = (
         f"\n{pointer_marker}\n\n"
         "Esta máquina dispone del worker remoto `colab-strata/qwen4-35b-a3b-gsq-rco-iq3_s` "
-        "(256K ctx, visión, 4 slots paralelos con MTP en `http://127.0.0.1:8080/v1`, comando `cpi`).\n"
+        "(256K ctx, visión, MTP, caché de 4 conversaciones en `http://127.0.0.1:8080/v1`, comando `cpi`).\n"
         "Antes de encenderlo, paralelizar subagentes o apagarlo, activá la skill global `colab-qwen4-strata` "
         f"(`{skill_dst_dir / 'SKILL.md'}`). Priorizá tandas paralelas de 2–4 workers, usá `low`/`high` "
         f"(y `xhigh` solo on-demand) y apagá la VM con `{repo_dir}/.venv/bin/colab stop -s qwen4-strata-l4` "
@@ -218,7 +218,7 @@ if install_agents:
             block = (
                 f"\n{marker}\n\n"
                 "Esta máquina tiene configurado el worker remoto `colab-strata/qwen4-35b-a3b-gsq-rco-iq3_s` "
-                "(256K ctx, visión, 4 slots paralelos con MTP en `http://127.0.0.1:8080/v1`, comando `cpi`).\n"
+                "(256K ctx, visión, MTP, caché de 4 conversaciones en `http://127.0.0.1:8080/v1`, comando `cpi`).\n"
                 "Antes de encenderlo, paralelizar subagentes o apagarlo, cargá la skill `colab-qwen4-strata` "
                 f"(`{skill_dst_dir / 'SKILL.md'}`). Priorizá tandas paralelas de 2–4 workers, usá `low`/`high` "
                 f"(y `xhigh` solo on-demand) y apagá la VM con `{repo_dir}/.venv/bin/colab stop -s qwen4-strata-l4` "
