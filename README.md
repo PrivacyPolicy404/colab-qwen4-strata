@@ -82,16 +82,54 @@ cd colab-qwen4-strata
 
 ## Uso Diario
 
-### Opción 1 — Con Pi en un comando (`cpi`)
-```bash
-cpi                    # Prende la L4 si no está activa, espera y abre Pi ya seleccionado
-cpi -c                 # Retoma la última sesión de Pi
-cpi --thinking xhigh   # Arranca directamente en esfuerzo xhigh
-```
-* Dentro de Pi podés alternar `off` / `low` / `high` / `xhigh` con `Shift+Tab` y pasar capturas con `@captura.png`.
-* Al cerrar Pi, `cpi` te pregunta si querés apagar la VM ahora (`s`) o dejarla viva (`N`, default) para reabrir al instante mientras el watchdog te cubre por inactividad.
+### 1. Cómo funciona `cpi` (Pi + Colab L4 en un comando)
 
-### Opción 2 — Solo servidor + túnel SSH (para orquestadores u otros clientes)
+`setup.sh` instala el comando **`cpi`** en `~/.local/bin/cpi` y registra el provider `colab-strata` en `~/.pi/agent/models.json`. Está diseñado para que nunca tengas que abrir dos terminales ni acordarte puertos o nombres de modelo:
+
+```bash
+cpi                       # Prende la L4 si no está activa, espera a que cargue y abre Pi listo
+cpi -c                    # Igual, retomando tu última sesión de Pi en el directorio actual
+cpi --thinking xhigh      # Arranca directamente en nivel de razonamiento xhigh
+cpi @captura.png          # Abre Pi adjuntando una captura de pantalla para debugging visual
+```
+
+**Qué hace `cpi` paso a paso por detrás:**
+1. **Chequea si el servidor ya está vivo** en `http://127.0.0.1:8080/v1/models`.
+   * Si ya está encendido (por ejemplo, cerraste Pi hace 5 minutos y lo volvés a abrir), **abre Pi al instante (0 segundos)**.
+   * Si no está encendido, lanza `./launch_local.sh` desacoplado en segundo plano (`setsid`, log en `/tmp/colab-qwen4-strata.log`), te muestra el progreso en vivo (descarga + carga de Strata en la L4, ~4–5 min en frío) y espera a que el endpoint responda.
+2. **Abre Pi automáticamente** con `--model colab-strata/qwen4-35b-a3b-gsq-rco-iq3_s` seleccionado (**256K ctx**, **visión activa**, **MTP**, niveles `off` / `low` / `high` / `xhigh` alternables con `Shift+Tab`).
+3. **Al salir de Pi**, te pregunta:
+   `[cpi] ¿Apagar la VM de Colab ('qwen4-strata-l4') ahora? [s/N]`
+   * **`N` (Enter, default):** deja la L4 viva para que reabrir `cpi` sea instantáneo; si te olvidás, el watchdog interno la apaga sola a los **20 min** de inactividad (o **3 h** TTL).
+   * **`s`:** corta el túnel local y ejecuta `colab stop -s qwen4-strata-l4` de inmediato para no gastar un solo minuto extra de Compute Units.
+
+---
+
+### 2. Skills y Reglas Globales para Orquestadores (Antigravity / Claude Code / Codex / Pi)
+
+La mayor ventaja de este setup es usar **Qwen4-35B-A3B en Colab L4 como worker paralelo** dirigido por un orquestador principal (por ejemplo **Gemini 4 Neon / Antigravity**, **Claude Opus / Claude Code**, **Codex** o **Pi**).
+
+Para que **cualquier agente en cualquier proyecto de tu PC** sepa que tiene este recurso disponible y cómo usarlo sin quemar Compute Units, `./setup.sh` instala las instrucciones **a nivel global** (usando *progressive disclosure*, sin inflar el contexto):
+
+| Qué instala `./setup.sh` | Ruta global | Para qué sirve |
+| --- | --- | --- |
+| **Skill operativa (runbook completo)** | `~/.agents/skills/colab-qwen4-strata/SKILL.md` | Procedimiento exacto con tu ruta local real: cómo verificar `:8080`, prender la L4, despachar subagentes en paralelo (HTTP o `pi -p`), usar visión y apagar con `colab stop`. |
+| **Symlinks de la skill por agente** | `~/.claude/skills/colab-qwen4-strata`<br>`~/.codex/skills/colab-qwen4-strata`<br>`~/.pi/agent/skills/colab-qwen4-strata` | Permite que Claude Code, Codex, Pi y Antigravity (que lee `~/.agents/skills/` nativamente) descubran y carguen la skill bajo demanda desde cualquier repositorio. |
+| **Regla global liviana (~1.3 KB)** | `~/.agents/AGENTS.md` | Avisa al orquestador que existe el worker en Colab L4, sus reglas clave de eficiencia y que debe activar la skill `colab-qwen4-strata` antes de operarlo. |
+| **Enlaces globales por agente** | `~/.gemini/config/GEMINI.md` *(Antigravity)*<br>`~/.claude/CLAUDE.md` *(Claude Code)*<br>`~/.codex/AGENTS.md` *(Codex)*<br>`~/.pi/agent/AGENTS.md` *(sección agregada)* | Hace que el orquestador conozca el recurso automáticamente en cualquier carpeta sin tocar los `AGENTS.md` de cada proyecto *(nunca sobrescribe archivos globales ya existentes)*. |
+
+> **Si instalás otro agente después** (por ejemplo Claude Code o Codex), volvé a correr `./setup.sh --skip-venv --yes` para crear automáticamente los symlinks globales faltantes.
+
+**Cómo aprovecha un orquestador esta skill global:**
+* **No enciende la L4 para trivialidades:** evita pagar ~4–5 min de arranque en frío por una sola pregunta corta.
+* **Despacha 2 a 4 workers en paralelo (`--parallel 4` + `STRATA_BATCH_MTP=1`):** como Colab cobra por **tiempo de reloj (~1.88 CU/h)** y no por tokens, correr 4 subagentes simultáneos (ej. 4 instancias de `pi -p --no-session --model colab-strata/qwen4-35b-a3b-gsq-rco-iq3_s ...`) ahorra **~3–4× Compute Units** y multiplica el throughput agregado.
+* **Calibra el esfuerzo (`reasoning_effort`):** manda `low` para tareas mecánicas (logs, búsquedas, describir capturas simples), `high` para coding/debugging normal y `xhigh` solo on-demand en bugs difíciles.
+* **Debugging visual automatizado:** puede pasar capturas de pantalla (`@captura.png` en Pi o `image_url` base64 en OpenAI API, idealmente ≤ 1080p) para detectar artefactos de UI o videojuegos.
+* **Cierra la VM al terminar el bloque:** ejecuta `colab stop -s qwen4-strata-l4` en lugar de dejar corriendo los 20 min de idle del watchdog.
+
+---
+
+### 3. Solo servidor + túnel SSH (sin abrir Pi)
 ```bash
 ./launch_local.sh
 ```
@@ -103,7 +141,7 @@ Expone:
 
 Al presionar `Ctrl+C`, cierra el túnel y pregunta si apagar la VM (`colab stop -s qwen4-strata-l4`).
 
-### Probar con `curl` (streaming)
+### 4. Probar con `curl` (streaming)
 ```bash
 curl -N http://127.0.0.1:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
@@ -117,13 +155,6 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
     "messages": [{"role": "user", "content": "Respondé en una línea: ¿qué es speculative decoding?"}]
   }'
 ```
-
-### Uso con Orquestadores (Antigravity / Claude Code / Codex / Pi)
-El repo incluye la skill lista en [`skills/colab-qwen4-strata/SKILL.md`](skills/colab-qwen4-strata/SKILL.md) y la regla global en [`agents/AGENTS.md`](agents/AGENTS.md) para que cualquier orquestador sepa:
-* No encender la L4 para consultas triviales (arranque en frío ~4–5 min).
-* Agrupar **2 a 4 subagentes en paralelo** (`--parallel 4` + `STRATA_BATCH_MTP=1`), ahorrando ~3–4× Compute Units.
-* Elegir `low` / `high` / `xhigh` según dificultad.
-* Apagar explícitamente con `./.venv/bin/colab stop -s qwen4-strata-l4` al cerrar un bloque de trabajo.
 
 ---
 

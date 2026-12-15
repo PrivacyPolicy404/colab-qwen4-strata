@@ -183,6 +183,17 @@ if install_agents:
     else:
         print(f"[setup] {agents_dst} ya existe; no se sobrescribió.")
 
+    pointer_marker = "## Worker Qwen4-35B-A3B en Google Colab L4"
+    pointer_block = (
+        f"\n{pointer_marker}\n\n"
+        "Esta máquina dispone del worker remoto `colab-strata/qwen4-35b-a3b-gsq-rco-iq3_s` "
+        "(256K ctx, visión, 4 slots paralelos con MTP en `http://127.0.0.1:8080/v1`, comando `cpi`).\n"
+        "Antes de encenderlo, paralelizar subagentes o apagarlo, activá la skill global `colab-qwen4-strata` "
+        f"(`{skill_dst_dir / 'SKILL.md'}`). Priorizá tandas paralelas de 2–4 workers, usá `low`/`high` "
+        f"(y `xhigh` solo on-demand) y apagá la VM con `{repo_dir}/.venv/bin/colab stop -s qwen4-strata-l4` "
+        "al terminar un bloque largo.\n"
+    )
+
     for agent_root, rule_rel in [
         (home / ".gemini" / "config", "GEMINI.md"),
         (home / ".claude", "CLAUDE.md"),
@@ -193,6 +204,11 @@ if install_agents:
             if not link.exists() and not link.is_symlink():
                 link.symlink_to(agents_dst)
                 print(f"[setup] Regla global enlazada: {link} -> {agents_dst}")
+            elif link.is_file() and not link.is_symlink():
+                cur = link.read_text()
+                if "colab-qwen4-strata" not in cur:
+                    link.write_text((cur.rstrip() + "\n" + pointer_block).lstrip("\n"))
+                    print(f"[setup] Referencia a skill global agregada a {link} (sin sobrescribir reglas previas)")
 
     if install_pi and (home / ".pi" / "agent").exists():
         pi_agents = home / ".pi" / "agent" / "AGENTS.md"
