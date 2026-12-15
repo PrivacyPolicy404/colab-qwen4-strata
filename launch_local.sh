@@ -245,10 +245,11 @@ done
 
 # Iniciar sincronización de métricas hacia llama-panel si existe ~/.cache/llama-panel (o SYNC_LLAMA_PANEL_METRICS=1)
 if [[ -f "${SCRIPT_DIR}/strata_metrics_sync.py" ]] && [[ "${SYNC_LLAMA_PANEL_METRICS:-0}" == "1" || -d "${HOME}/.cache/llama-panel" ]]; then
+  GPU_LABEL="$(tr '[:upper:]' '[:lower:]' <<< "${COLAB_GPU}")"
   python3 "${SCRIPT_DIR}/strata_metrics_sync.py" \
     --url "http://127.0.0.1:${PROXY_PORT}/metrics" \
-    --port-label "colab-${COLAB_GPU,,}" \
-    --model-name "qwen4-35b-a3b-${MODEL_PACK}-${COLAB_GPU,,}" \
+    --port-label "colab-${GPU_LABEL}" \
+    --model-name "qwen4-35b-a3b-${MODEL_PACK}-${GPU_LABEL}" \
     --interval 5 >/dev/null 2>&1 &
   METRICS_PID=$!
 fi
