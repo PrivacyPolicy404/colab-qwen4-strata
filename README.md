@@ -170,8 +170,9 @@ Todas las variables son configurables en `config.env` o por entorno al ejecutar 
 | `KV_FORMAT` | `int8` | Formato KV cache (`int8`, `k8v4`, `q4_0`, `fp16`) |
 | `PLE_QUANT` | `q8` | Tabla n-gram PLE en RAM (`q8` = 21.8 GB; `bf16` = 41 GB en GGUF; `q4` = 11.5 GB en `.strata`) |
 | `STRATA_VISION` | `on` | `on` (descarga `mmproj-BF16` 0.90 GB) o `off` |
-| `STRATA_PARALLEL` | `1` | Requests activos a la vez (`1` recomendado en L4; `4` es experimental, ver [Paralelismo](#paralelismo---parallel-1-vs-4)) |
-| `STRATA_BATCH_MTP` | `0` | Activa MTP en los slots batch cuando `STRATA_PARALLEL > 1` |
+| `STRATA_PARALLEL` | `1` | Requests activos a la vez (`1` recomendado en L4; `4` rinde más con varios agentes de muchos turnos, ver [Paralelismo](#paralelismo---parallel-1-vs-4)) |
+| `STRATA_BATCH_MTP` | `0` | Activa MTP en los slots batch cuando `STRATA_PARALLEL > 1` (no medido con la config actual) |
+| `STRATA_KV_STREAMING` | *(vacío)* | `kv-resident` del motor: `off` = todo el KV en VRAM, `N` = celdas por capa en VRAM. Vacío = decide Strata con 1 slot, `off` con más de 1 |
 | `STRATA_EFFORT` | `high` | Esfuerzo por defecto si el cliente no envía `reasoning_effort` (`off`, `low`, `high`, `xhigh`) |
 | `STRATA_DRAFT_VOCAB` | `latin` | Vocabulario del draft head MTP (`latin`, `en`, `cjk`, etc.) |
 | `IDLE_TIMEOUT_MIN` | `20` | Minutos sin inferencia para apagar automáticamente |
@@ -225,17 +226,24 @@ Correr tests locales del watchdog y parser de métricas:
 
 ### Paralelismo: `--parallel 1` vs `4`
 
-Medido en la L4 con `CONTEXT_LEN=262144`, `KV_FORMAT=int8` y 4 workers reales de Pi en paralelo:
+Medido en la L4 el 2026-12-15 con `CONTEXT_LEN=262144`, KV `int8`, 4 chats simultáneos y 400 tokens de salida por chat (servidor en caliente; detalle en [`bench/RESULTADOS.md`](bench/RESULTADOS.md)):
 
-| Configuración | Prompts por worker | Decode por request | Prefill | Observaciones |
-| --- | --- | --- | --- | --- |
-| `STRATA_PARALLEL=4` + `STRATA_BATCH_MTP=1` | 12K–17K | **2–7 tok/s** | 78–155 tok/s | KV thrashing: Strata dejó solo `32768` celdas de KV en VRAM compartidas por los 4 slots y apagó el batch attention fusionado (`the KV streams, so attention keeps one launch per row`). Solo quedaron 2 GiB de VRAM libres. |
-| `STRATA_PARALLEL=1` *(default)* | 29K–48K | **82–136 tok/s** | prefill de 37–9,000 tokens nuevos en 0.6–11 s | Strata atiende un turno a la vez, pero `conversation_cache_slots=4` mantiene las 4 conversaciones en caché y cada turno reusa **92–99%** del prompt. 5.4 GiB de VRAM libres. |
+| Caso (4 chats a la vez) | `STRATA_PARALLEL=1` *(default)* | `STRATA_PARALLEL=4` |
+| --- | --- | --- |
+| **Prompts nuevos de 12–18K:** tiempo hasta terminar los 4 | **46 s** | 107 s |
+| **Prompts nuevos de ~1K:** tiempo hasta terminar los 4 | **23 s** | 41 s |
+| **Turno siguiente (contexto en caché):** tiempo hasta terminar los 4 | 23 s | **15 s** |
+| **Turno siguiente:** primer token | 1.5–18 s (hacen cola) | **1–3 s** |
+| **Turno siguiente:** decode por chat / total | 76–87 / ~70 tok/s | 29–34 / **~108 tok/s** |
+| VRAM libre tras la carga | 5.4 GiB | 2.0 GiB |
+
+* **`1`** conviene para una sola tarea, o para workers que arrancan juntos con prompts largos o leen mucho contexto nuevo.
+* **`4`** conviene para varios agentes de muchos turnos cortos sobre contexto ya cacheado, o si importa que ninguno espere a otro. Se activa con `STRATA_PARALLEL=4` (dejar `STRATA_BATCH_MTP=0`).
+
+**Por qué antes `4` caía a 2–7 tok/s por chat:** con 256K de contexto en 24 GB, Strata agrega `--kv-resident 32768` (streaming de KV por PCIe), que desactiva el KV elástico por slot y la atención fusionada. `colab_bootstrap.sh` ahora pasa `kv-resident=off`, `STRATA_SLOT_KV_ELASTIC=1`, `STRATA_BATCH_ATTN_ROWS=1` y `STRATA_BATCH_GDN_GROUPS=1` cuando `STRATA_PARALLEL > 1`. El límite que queda es leer prompts nuevos mientras otros chats generan. `no-prefill-borrow` no lo mejoró.
 
 > [!NOTE]
-> Con Strata `0.2.32` / engine `0.1.81`, `strata launch` imprime `[!] Qwen4-35B-A3B answers one request at a time here, so --parallel 4 is not used`, pero el engine **sí** arma `--batch 4` (se ve en `/metrics` como `batch_slots: 4`). Verificá siempre `/metrics` en vez de confiar en ese cartel.
-
-`--parallel 4` sigue siendo interesante para workers con contextos cortos o con un contexto total menor (por ejemplo `CONTEXT_LEN=131072`) donde los 4 slots entren en el KV residente de VRAM, pero **todavía no está medido**: probalo con `STRATA_PARALLEL=4 STRATA_BATCH_MTP=1 CONTEXT_LEN=131072 ./launch_local.sh` y compará `decode_tok_s` en `/metrics`.
+> Con Strata `0.2.32` / engine `0.1.81`, `strata launch` imprime `[!] Qwen4-35B-A3B answers one request at a time here, so --parallel 4 is not used`, pero el engine **sí** arma los 4 slots. Verificá `batch_slots` en `/metrics` en vez de confiar en ese cartel.
 
 ### Reiniciar Strata sin perder la VM (ni volver a bajar los ~39 GB)
 

@@ -99,7 +99,7 @@ Conserva el disco de la VM y evita volver a bajar ~39 GB (recarga en ~2–3 min)
 
 ## 4. Reglas de Eficiencia para Orquestadores
 
-1. **Agrupá 2–4 workers en la misma tanda:** Colab cobra por **tiempo de reloj**, no por tokens, así que agrupar amortiza el arranque y el idle. Strata atiende un turno a la vez (los demás esperan en cola) y mantiene 4 conversaciones en caché; con más de 4 workers se pierde ese reuso. No subas a `STRATA_PARALLEL=4` con 256K de contexto: medido en L4, cae a 2–7 tok/s por request.
+1. **Agrupá 2–4 workers en la misma tanda:** Colab cobra por **tiempo de reloj**, no por tokens, así que agrupar amortiza el arranque y el idle. Strata atiende un turno a la vez (los demás esperan en cola) y mantiene 4 conversaciones en caché; con más de 4 workers se pierde ese reuso. `STRATA_PARALLEL=4` (con `STRATA_BATCH_MTP=0`) solo conviene para varios agentes de muchos turnos cortos: con contexto en caché rinde ~108 tok/s en total contra ~70, pero tarda el doble en leer 4 prompts largos nuevos a la vez.
 2. **Calibrá `reasoning_effort` según la dificultad:**
    * `low`: tareas mecánicas (buscar patrones, resumir logs, describir una captura simple, formatear).
    * `high` *(default)*: coding, refactors, tests, análisis de bugs normales.

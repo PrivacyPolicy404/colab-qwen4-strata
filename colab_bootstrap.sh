@@ -298,8 +298,20 @@ build_strata_cmd() {
     export STRATA_BATCH_MTP=1
     STRATA_ARGV+=(--set "STRATA_BATCH_MTP=1")
   fi
-  if [[ -n "${STRATA_KV_STREAMING}" ]]; then
-    STRATA_ARGV+=(--set "kv-streaming=${STRATA_KV_STREAMING}")
+  # Residencia del KV (flag --kv-resident del motor): "off" = todo en VRAM; N = celdas por capa en VRAM;
+  # vacío = lo decide Strata, salvo con varios slots. Con >=64K de contexto en 24 GB Strata elige 32768, y ese
+  # streaming desactiva el KV elástico por slot y la atención fusionada (2-7 tok/s por chat con 4 slots en L4).
+  local kv_resident="${STRATA_KV_STREAMING}"
+  if [[ "${STRATA_PARALLEL}" -gt 1 ]]; then
+    kv_resident="${kv_resident:-off}"
+    STRATA_ARGV+=(
+      --set "STRATA_SLOT_KV_ELASTIC=1"
+      --set "STRATA_BATCH_ATTN_ROWS=1"
+      --set "STRATA_BATCH_GDN_GROUPS=1"
+    )
+  fi
+  if [[ -n "${kv_resident}" ]]; then
+    STRATA_ARGV+=(--set "kv-resident=${kv_resident}")
   fi
   if [[ "${PACK_FORMAT}" == "strata" ]]; then
     STRATA_ARGV+=(--ple "${PLE_QUANT}")
