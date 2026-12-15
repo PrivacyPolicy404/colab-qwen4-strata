@@ -175,6 +175,8 @@ Todas las variables son configurables en `config.env` o por entorno al ejecutar 
 | `STRATA_KV_STREAMING` | *(vacío)* | `kv-resident` del motor: `off` = todo el KV en VRAM, `N` = celdas por capa en VRAM. Vacío = decide Strata con 1 slot, `off` con más de 1 |
 | `STRATA_EFFORT` | `high` | Esfuerzo por defecto si el cliente no envía `reasoning_effort` (`off`, `low`, `high`, `xhigh`) |
 | `STRATA_DRAFT_VOCAB` | `latin` | Vocabulario del draft head MTP (`latin`, `en`, `cjk`, etc.) |
+| `STRATA_VERSION` | `0.2.32` | Release de Strata (trae el motor `0.1.81`); `latest` = el último |
+| `HF_REVISIONS` | `pinned` | `pinned` = commits fijos de los repos de Hugging Face; `main` = lo último |
 | `IDLE_TIMEOUT_MIN` | `20` | Minutos sin inferencia para apagar automáticamente |
 | `HARD_TTL_HOURS` | `3` | Tope máximo de vida de la VM desde el arranque |
 | `COLAB_ASSIGN_PROXY` | `auto` | Proxy solo para `colab new`: `auto` usa un SOCKS5 en `127.0.0.1:1080` si existe; `off` o una URL `socks5h://...` |
@@ -244,6 +246,14 @@ Medido en la L4 el 2026-12-15 con `CONTEXT_LEN=262144`, KV `int8`, 4 chats simul
 
 > [!NOTE]
 > Con Strata `0.2.32` / engine `0.1.81`, `strata launch` imprime `[!] Qwen4-35B-A3B answers one request at a time here, so --parallel 4 is not used`, pero el engine **sí** arma los 4 slots. Verificá `batch_slots` en `/metrics` en vez de confiar en ese cartel.
+
+### Versiones fijas
+
+Cada arranque instala las mismas versiones con las que se midió: Strata `0.2.32` con motor `0.1.81`, los commits de los repos del modelo y los paquetes de Python (`PIP_DEPS` en `colab_bootstrap.sh`, y `setup.sh` en tu PC). Las mejoras de Strata no llegan solas. Para subir de versión:
+
+1. Probá con `STRATA_VERSION=latest` (y `HF_REVISIONS=main` si cambió el modelo).
+2. Corré `bench/bench_parallel.py` y compará con `bench/RESULTADOS.md`. El modo de varios slots usa variables internas del motor, así que es lo primero que puede romperse.
+3. Si anda bien, actualizá `STRATA_VERSION` y los commits de `hf_revision()`.
 
 ### Reiniciar Strata sin perder la VM (ni volver a bajar los ~39 GB)
 

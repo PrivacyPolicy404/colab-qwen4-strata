@@ -36,6 +36,10 @@ REMOTE_PROXY_PORT="${REMOTE_PROXY_PORT:-8082}"
 PROXY_PORT="${PROXY_PORT:-8080}"
 STRATA_EXTRA_ARGS="${STRATA_EXTRA_ARGS:-}"
 HF_TOKEN="${HF_TOKEN:-}"
+# Versiones fijas (ver README > "Versiones fijas"). "latest" / "main" vuelven al comportamiento flotante.
+STRATA_VERSION="${STRATA_VERSION:-0.2.32}"
+HF_REVISIONS="${HF_REVISIONS:-pinned}"
+PIP_DEPS=(huggingface_hub==2.7.0 hf_xet==1.8.2 aiohttp==3.14.5)
 
 MODEL_DIR="${MODEL_DIR:-/content/models/qwen4}"
 STRATA_LOG="${STRATA_LOG:-/tmp/strata.log}"
@@ -158,13 +162,26 @@ if [[ -n "${AVAIL_GB}" && "${AVAIL_GB}" -lt 48 ]]; then
 fi
 
 # 2. Instalar dependencias mínimas de Python
-echo "[bootstrap] 2/6 Instalando dependencias Python (huggingface_hub, hf_transfer, aiohttp)..."
-pip install -q --upgrade huggingface_hub hf_transfer aiohttp
+echo "[bootstrap] 2/6 Instalando dependencias Python (${PIP_DEPS[*]})..."
+pip install -q "${PIP_DEPS[@]}"
 
 # 3. Instalar Strata CLI sin interacción
 echo "[bootstrap] 3/6 Instalando Strata CLI..."
-if ! command -v strata >/dev/null 2>&1; then
-  curl -fsSL https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o /tmp/install_strata.sh
+# El feed del release también fija el motor: `strata launch` lo lee de STRATA_UPDATE_FEED.
+if [[ "${STRATA_VERSION}" == "latest" ]]; then
+  STRATA_RELEASE_URL="https://github.com/Niko1221/Strata/releases/latest/download"
+else
+  STRATA_RELEASE_URL="https://github.com/Niko1221/Strata/releases/download/v${STRATA_VERSION}"
+fi
+export STRATA_FEED="${STRATA_RELEASE_URL}"
+export STRATA_UPDATE_FEED="${STRATA_RELEASE_URL}/strata-feed.json"
+
+strata_instalado() {
+  command -v strata >/dev/null 2>&1 || return 1
+  [[ "${STRATA_VERSION}" == "latest" || "$(strata --version 2>/dev/null)" == "strata ${STRATA_VERSION} "* ]]
+}
+if ! strata_instalado; then
+  curl -fsSL "${STRATA_RELEASE_URL}/install.sh" -o /tmp/install_strata.sh
   sh /tmp/install_strata.sh
   rm -f /tmp/install_strata.sh
 fi
@@ -187,23 +204,37 @@ strata --version || true
 # 4. Descargar únicamente los archivos requeridos al SSD local (/content/models/qwen4)
 echo "[bootstrap] 4/6 Descargando pesos (${MODEL_PACK}) a ${MODEL_DIR} (HF_XET_HIGH_PERFORMANCE=1)..."
 mkdir -p "${MODEL_DIR}"
-export HF_HUB_ENABLE_HF_TRANSFER=1
 export HF_XET_HIGH_PERFORMANCE=1
 
+# Commit de cada repo con el que se midió esta config.
+hf_revision() {
+  if [[ "${HF_REVISIONS}" != "pinned" ]]; then
+    echo main
+    return
+  fi
+  case "$1" in
+    SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF) echo ea4df0da3fbb4f177ef21ebb3c6b01e6862de016 ;;
+    ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) echo 6a7eea27f3085e7e74834fc20e4267ef8665f4db ;;
+    strata-engine/Qwen4-35B-A3B-Strata) echo 7075570aadec5c33168c9295521d032bc2b83c48 ;;
+    *) echo main ;;
+  esac
+}
+
 hf_dl() {
-  local repo="$1"
+  local repo="$1" rev
+  rev="$(hf_revision "$1")"
   shift
   if command -v huggingface-cli >/dev/null 2>&1; then
-    huggingface-cli download "${repo}" "$@" --local-dir "${MODEL_DIR}"
+    huggingface-cli download "${repo}" "$@" --revision "${rev}" --local-dir "${MODEL_DIR}"
   elif command -v hf >/dev/null 2>&1; then
-    hf download "${repo}" "$@" --local-dir "${MODEL_DIR}"
+    hf download "${repo}" "$@" --revision "${rev}" --local-dir "${MODEL_DIR}"
   else
-    python3 - "${repo}" "${MODEL_DIR}" "$@" <<'PYEOF'
+    python3 - "${repo}" "${MODEL_DIR}" "${rev}" "$@" <<'PYEOF'
 import os, sys
 from huggingface_hub import snapshot_download
-repo, local_dir = sys.argv[1], sys.argv[2]
-patterns = [sys.argv[i + 1] for i in range(3, len(sys.argv), 2) if sys.argv[i] == "--include"]
-snapshot_download(repo_id=repo, allow_patterns=patterns, local_dir=local_dir, token=os.environ.get("HF_TOKEN") or None)
+repo, local_dir, rev = sys.argv[1:4]
+patterns = [sys.argv[i + 1] for i in range(4, len(sys.argv), 2) if sys.argv[i] == "--include"]
+snapshot_download(repo_id=repo, revision=rev, allow_patterns=patterns, local_dir=local_dir, token=os.environ.get("HF_TOKEN") or None)
 PYEOF
   fi
 }

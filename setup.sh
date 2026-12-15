@@ -76,7 +76,7 @@ if [[ "${SKIP_VENV}" -eq 0 ]]; then
     python3 -m venv "${REPO_DIR}/.venv"
   fi
   "${REPO_DIR}/.venv/bin/pip" install -q --upgrade pip
-  "${REPO_DIR}/.venv/bin/pip" install -q aiohttp google-colab-cli pysocks
+  "${REPO_DIR}/.venv/bin/pip" install -q aiohttp==3.14.5 google-colab-cli==0.8.1 pysocks==1.7.1
   echo "[setup] google-colab-cli instalado: $("${REPO_DIR}/.venv/bin/colab" version 2>/dev/null || echo 'ok')"
 fi
 
