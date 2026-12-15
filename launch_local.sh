@@ -49,7 +49,7 @@ if ! command -v colab >/dev/null 2>&1; then
   exit 1
 fi
 
-COLAB_BIN="$(command -v colab)"
+COLAB_BIN="$(readlink -f "$(command -v colab)")"  # resuelve symlinks: el python del venv está al lado
 echo "[local] Usando google-colab-cli: ${COLAB_BIN} ($("${COLAB_BIN}" version 2>/dev/null || echo 'ok'))"
 
 # Verificar clave SSH requerida por `colab ssh --proxy-mode`
@@ -264,7 +264,7 @@ STRATA_PORT=${STRATA_PORT}
 PROXY_PORT=${PROXY_PORT}
 REMOTE_PROXY_PORT=${REMOTE_PROXY_PORT}
 HF_TOKEN=${HF_TOKEN}
-STRATA_EXTRA_ARGS=${STRATA_EXTRA_ARGS}
+STRATA_EXTRA_ARGS=$(printf '%q' "${STRATA_EXTRA_ARGS}")
 EOF
 
 "${COLAB_BIN}" upload -s "${COLAB_SESSION}" "${SCRIPT_DIR}/colab_bootstrap.sh" "${REMOTE_DIR}/colab_bootstrap.sh"
