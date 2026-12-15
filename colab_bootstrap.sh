@@ -147,6 +147,16 @@ echo "[bootstrap] CONTEXT_LEN=${CONTEXT_LEN} | KV=${KV_FORMAT} | PLE=${PLE_QUANT
 echo "[bootstrap] STRATA_PORT=${STRATA_PORT} | REMOTE_PROXY_PORT=${REMOTE_PROXY_PORT} | IDLE_TIMEOUT_MIN=${IDLE_TIMEOUT_MIN} | HARD_TTL_HOURS=${HARD_TTL_HOURS}"
 echo "================================================================"
 
+# Marcas de tiempo desde el inicio del bootstrap, para ver qué etapa demora
+etapa() { echo "[bootstrap] [t+${SECONDS}s] $*"; }
+con_tiempo() {
+  local linea
+  while IFS= read -r linea || [[ -n "${linea}" ]]; do
+    printf '[t+%ss] %s\n' "${SECONDS}" "${linea}"
+  done
+}
+SECONDS=0
+
 # 1. Verificar GPU y espacio libre en /content
 echo "[bootstrap] 1/6 Verificando GPU y espacio en /content..."
 if ! command -v nvidia-smi >/dev/null 2>&1; then
@@ -161,12 +171,8 @@ if [[ -n "${AVAIL_GB}" && "${AVAIL_GB}" -lt 48 ]]; then
   echo "[bootstrap] ADVERTENCIA: Espacio libre en /content (${AVAIL_GB} GB) podría resultar justo para ~44.8 GB de pesos." >&2
 fi
 
-# 2. Instalar dependencias mínimas de Python
-echo "[bootstrap] 2/6 Instalando dependencias Python (${PIP_DEPS[*]})..."
-pip install -q "${PIP_DEPS[@]}"
-
-# 3. Instalar Strata CLI sin interacción
-echo "[bootstrap] 3/6 Instalando Strata CLI..."
+# 2. Instalar Strata y su motor en segundo plano, mientras bajan los pesos
+etapa "2/6 Instalando Strata ${STRATA_VERSION} y su motor en segundo plano (log: /tmp/strata_install.log)..."
 # El feed del release también fija el motor: `strata launch` lo lee de STRATA_UPDATE_FEED.
 if [[ "${STRATA_VERSION}" == "latest" ]]; then
   STRATA_RELEASE_URL="https://github.com/Niko1221/Strata/releases/latest/download"
@@ -180,29 +186,61 @@ strata_instalado() {
   command -v strata >/dev/null 2>&1 || return 1
   [[ "${STRATA_VERSION}" == "latest" || "$(strata --version 2>/dev/null)" == "strata ${STRATA_VERSION} "* ]]
 }
-if ! strata_instalado; then
-  curl -fsSL "${STRATA_RELEASE_URL}/install.sh" -o /tmp/install_strata.sh
-  sh /tmp/install_strata.sh
-  rm -f /tmp/install_strata.sh
-fi
 
-# Re-explorar PATH por si install.sh instaló en una ruta nueva
-for candidate in "${HOME}/.local/bin" "${HOME}/.strata/bin" "${HOME}/.cargo/bin" "/usr/local/bin"; do
-  if [[ -x "${candidate}/strata" && ":${PATH}:" != *":${candidate}:"* ]]; then
-    export PATH="${candidate}:${PATH}"
+# Baja el paquete del motor de Qwen4 (shape q4_lite, CUDA 13) y lo instala con la verificación de firma de Strata.
+# Es solo un adelanto: si falla, `strata launch` lo descarga por su cuenta.
+precargar_motor() {
+  compgen -G "${HOME}/.local/share/strata/components/shapes/q4_lite/engine/*" >/dev/null && return 0
+  local url pkg
+  url="$(curl -fsSL "${STRATA_UPDATE_FEED}" | python3 -c '
+import json, sys
+from urllib.parse import urljoin
+
+def paquetes(x):
+    if isinstance(x, dict):
+        if x.get("shape") == "q4_lite" and x.get("url"):
+            yield x
+        for v in x.values():
+            yield from paquetes(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from paquetes(v)
+
+esta_pc = ("linux-x86_64", "cuda", "cuda13")
+aptos = [p for p in paquetes(json.load(sys.stdin)) if (p.get("platform"), p.get("backend"), p.get("variant")) == esta_pc]
+mejor = max(aptos, key=lambda p: [int(n) for n in p["version"].split(".")])
+print(urljoin(sys.argv[1], mejor["url"]))
+' "${STRATA_UPDATE_FEED}")" || return 1
+  [[ -n "${url}" ]] || return 1
+  pkg="/tmp/${url##*/}"
+  curl -fsSL --retry 2 "${url}" -o "${pkg}" || return 1
+  etapa "Motor descargado; verificando e instalando..."
+  strata components install-file "${pkg}" || return 1
+  rm -f "${pkg}"
+}
+
+instalar_strata() {
+  if ! strata_instalado; then
+    curl -fsSL "${STRATA_RELEASE_URL}/install.sh" -o /tmp/install_strata.sh
+    sh /tmp/install_strata.sh
+    rm -f /tmp/install_strata.sh
   fi
-done
+  etapa "Strata CLI instalado."
+  if [[ "${PACK_FORMAT}" == "gguf" ]]; then
+    precargar_motor || echo "[bootstrap] ADVERTENCIA: no se pudo adelantar el motor; lo baja 'strata launch'."
+  fi
+  etapa "Instalación de Strata terminada."
+}
+instalar_strata > /tmp/strata_install.log 2>&1 &
+STRATA_INSTALL_PID=$!
 
-if ! command -v strata >/dev/null 2>&1; then
-  echo "[bootstrap] ERROR: No se encontró el binario 'strata' tras la instalación." >&2
-  exit 1
-fi
 
-echo "[bootstrap] Strata instalado en: $(command -v strata)"
-strata --version || true
+# 3. Instalar dependencias mínimas de Python
+etapa "3/6 Instalando dependencias Python (${PIP_DEPS[*]})..."
+pip install -q "${PIP_DEPS[@]}"
 
 # 4. Descargar únicamente los archivos requeridos al SSD local (/content/models/qwen4)
-echo "[bootstrap] 4/6 Descargando pesos (${MODEL_PACK}) a ${MODEL_DIR} (HF_XET_HIGH_PERFORMANCE=1)..."
+etapa "4/6 Descargando pesos (${MODEL_PACK}) a ${MODEL_DIR} (HF_XET_HIGH_PERFORMANCE=1)..."
 mkdir -p "${MODEL_DIR}"
 export HF_XET_HIGH_PERFORMANCE=1
 
@@ -239,16 +277,57 @@ PYEOF
   fi
 }
 
+# Calcula el SHA-256 de la tabla PLE apenas baja. Si es el archivo oficial, deja la marca `.done` que Strata escribe tras
+# su propia verificación, así no vuelve a leer los 21.8 GB. Si no coincide, Strata verifica como siempre.
+# Hay que esperarla antes de lanzar Strata: en paralelo compiten por el disco y el arranque tarda más (517 s contra 479 s).
+# El shard del modelo abliterated no lleva marca: no es el archivo que Strata tiene registrado.
+verificar_ple() {
+  local esperado="" real
+  case "${FILE_PLE}" in
+    ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf) esperado=537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e ;;
+    ngram/Qwen4-35B-A3B-ngram-BF16.gguf) esperado=7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49 ;;
+  esac
+  if [[ -n "${esperado}" && "$(cat "${MODEL_DIR}/${SHARD2_LINK}.done" 2>/dev/null)" == "sha256 ${esperado}" ]]; then
+    return 0
+  fi
+  rm -f "${MODEL_DIR}/${SHARD2_LINK}.done" "${MODEL_DIR}/${FILE_PLE}.done"  # marca de otra tabla (p. ej. al cambiar PLE_QUANT)
+  [[ -n "${esperado}" ]] || return 0
+  real="$(sha256sum "${MODEL_DIR}/${FILE_PLE}" | cut -d' ' -f1)"
+  if [[ "${real}" == "${esperado}" ]]; then
+    printf 'sha256 %s' "${real}" > "${MODEL_DIR}/${FILE_PLE}.done"
+    printf 'sha256 %s' "${real}" > "${MODEL_DIR}/${SHARD2_LINK}.done"
+    etapa "Tabla PLE verificada."
+  else
+    echo "[bootstrap] ADVERTENCIA: la tabla PLE no coincide con el SHA-256 publicado (${real})." >&2
+  fi
+}
+
+bajar_ple() {
+  hf_dl "${HF_PLE_REPO}" --include "${FILE_PLE}"
+  etapa "Tabla PLE descargada; verificando SHA-256..."
+  verificar_ple
+}
+
 DL_START="$(date +%s)"
 if [[ "${PACK_FORMAT}" == "gguf" ]]; then
-  hf_dl "${HF_REPO}" --include "${FILE_PACK}"
+  DL_PIDS=()
+  hf_dl "${HF_REPO}" --include "${FILE_PACK}" &
+  DL_PIDS+=($!)
+  bajar_ple &
+  DL_PIDS+=($!)
   if [[ "${STRATA_VISION}" != "off" ]]; then
-    hf_dl "${HF_PLE_REPO}" --include "${FILE_PLE}" --include "mmproj-Qwen4-35B-A3B-BF16.gguf"
-  else
-    hf_dl "${HF_PLE_REPO}" --include "${FILE_PLE}"
+    hf_dl "${HF_PLE_REPO}" --include "mmproj-Qwen4-35B-A3B-BF16.gguf" &
+    DL_PIDS+=($!)
   fi
   # Tokenizer externo (~18 MB) como respaldo si Strata lo requiere al preparar el pack
-  hf_dl "strata-engine/Qwen4-35B-A3B-Strata" --include "tokenizer/*"
+  hf_dl "strata-engine/Qwen4-35B-A3B-Strata" --include "tokenizer/*" &
+  DL_PIDS+=($!)
+  for pid in "${DL_PIDS[@]}"; do
+    if ! wait "${pid}"; then
+      echo "[bootstrap] ERROR: falló una descarga del modelo." >&2
+      exit 1
+    fi
+  done
   if [[ -n "${SHARD1_LINK}" && "${SHARD1_LINK}" != "${FILE_PACK}" ]]; then
     ln -sfn "${MODEL_DIR}/${FILE_PACK}" "${MODEL_DIR}/${SHARD1_LINK}"
   fi
@@ -266,7 +345,29 @@ else
   hf_dl "${HF_REPO}" "${STRATA_DL_ARGS[@]}"
 fi
 DL_END="$(date +%s)"
-echo "[bootstrap] Descarga completada en $((DL_END - DL_START)) segundos."
+etapa "Descarga completada en $((DL_END - DL_START)) segundos."
+
+if ! wait "${STRATA_INSTALL_PID}"; then
+  echo "[bootstrap] ERROR: falló la instalación de Strata:" >&2
+  tail -n 40 /tmp/strata_install.log >&2 || true
+  exit 1
+fi
+grep -E '\[t\+|ADVERTENCIA|rror' /tmp/strata_install.log || true
+
+# Re-explorar PATH por si install.sh instaló en una ruta nueva
+for candidate in "${HOME}/.local/bin" "${HOME}/.strata/bin" "${HOME}/.cargo/bin" "/usr/local/bin"; do
+  if [[ -x "${candidate}/strata" && ":${PATH}:" != *":${candidate}:"* ]]; then
+    export PATH="${candidate}:${PATH}"
+  fi
+done
+
+if ! command -v strata >/dev/null 2>&1; then
+  echo "[bootstrap] ERROR: No se encontró el binario 'strata' tras la instalación." >&2
+  exit 1
+fi
+
+echo "[bootstrap] Strata instalado en: $(command -v strata)"
+strata --version || true
 
 for f in "${FILE_PACK}" "${FILE_PLE}"; do
   if [[ ! -f "${MODEL_DIR}/${f}" ]]; then
@@ -291,7 +392,7 @@ ls -lh "${MODEL_DIR}/${FILE_PACK}" "${MODEL_DIR}/${FILE_PLE}" "${MODEL_DIR}/toke
 ulimit -l unlimited 2>/dev/null || true
 
 # 5. Lanzar Strata en 127.0.0.1:${STRATA_PORT} (headless, MTP on, hot-swap automático)
-echo "[bootstrap] 5/6 Inspeccionando 'strata launch --help' y lanzando Strata..."
+etapa "5/6 Inspeccionando 'strata launch --help' y lanzando Strata..."
 LAUNCH_HELP="$(strata launch --help 2>&1 || true)"
 printf '%s\n' "${LAUNCH_HELP}" > /tmp/strata_launch_help.txt
 
@@ -361,7 +462,7 @@ echo "[bootstrap] Comando Strata: ${STRATA_ARGV[*]}"
 # En Strata >= 0.2.26, `strata launch --no-tui --yes` arranca el motor en background,
 # imprime la dirección del servidor y retorna con código 0.
 set +e
-"${STRATA_ARGV[@]}" 2>&1 | tee -a "${STRATA_LOG}"
+"${STRATA_ARGV[@]}" 2>&1 | con_tiempo | tee -a "${STRATA_LOG}"
 LAUNCH_RC=${PIPESTATUS[0]}
 set -e
 
@@ -379,7 +480,7 @@ WAITED=0
 echo "[bootstrap] Esperando healthcheck en ${HEALTH_URL} (timeout=${MAX_WAIT_SEC}s)..."
 while true; do
   if curl -fsS --max-time 3 "${HEALTH_URL}" >/dev/null 2>&1; then
-    echo "[bootstrap] Strata listo y respondiendo en ${HEALTH_URL} (${WAITED}s)."
+    etapa "Strata listo y respondiendo en ${HEALTH_URL}."
     break
   fi
 
