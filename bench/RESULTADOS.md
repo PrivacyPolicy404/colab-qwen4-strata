@@ -53,3 +53,24 @@ siguientes, con otros chats generando.
 | caliente | 4 × 12-18K, turno 2 | 6.7 / 12.3 / 17.6 / 1.5 | 79.2 / 86.2 / 78.6 / 87.2 | 70.5 | 22.7 |
 
 Límites: una corrida en frío y una en caliente por config, thinking off, sin agentes reales ni `STRATA_BATCH_MTP=1`.
+
+## Arranque en frío
+
+2026-12-15, `iq3s-abliterated`, Strata 0.2.32, una corrida por variante. Segundos desde el inicio del bootstrap.
+
+| Hito | PLE verificada antes de lanzar (elegida) | PLE verificada en paralelo (descartada) |
+| --- | --- | --- |
+| Strata y motor instalados (en segundo plano) | 53 | 47 |
+| Pesos descargados | ~119 | 113 |
+| PLE verificada | 187 | 239 |
+| `strata launch` empieza a verificar | 194 | 120 |
+| Modelo preparado | 351 | 416 |
+| **Respondiendo** | **479** | 517 |
+
+La segunda corrida fue en la misma VM, tras borrar modelo, Strata y motor. Antes de solapar etapas, el arranque tardaba
+unos 11-12 min (estimado a partir de los procesos, sin marcas de tiempo).
+
+Límites medidos en la VM: disco ~360 MB/s, SHA-256 ~367 MB/s por hilo (CPU sin SHA-NI). Strata vuelve a leer el shard
+abliterated para verificarlo porque no figura entre los archivos que conoce.
+
+Idea sin probar: bajar la tabla PLE a `/dev/shm` (26 GB) y leerla con `--ple-io mmap`, para no pasar por el disco.

@@ -23,7 +23,7 @@ Esta máquina cuenta con un worker remoto de alto rendimiento corriendo **Qwen4-
   * Podés despachar **2 a 4 subagentes en paralelo** para amortizar el costo por hora de la VM.
   * Necesitás contexto largo (**hasta 256K tokens**) o visión (`mmproj-BF16`) sin saturar la GPU local.
 * **NO encender la L4 cuando:**
-  * Es una única consulta trivial de 5 segundos (el arranque en frío demora ~4–5 min y gasta ~0.15 CU).
+  * Es una única consulta trivial de 5 segundos (el arranque en frío demora ~8 min y gasta ~0.4 CU).
   * El trabajo implica código confidencial sujeto a políticas estrictas de residencia de datos (corre en cuenta personal de Google Colab).
 
 ## 2. Especificaciones y Rendimiento Esperado (Medido en L4)
@@ -37,10 +37,10 @@ Esta máquina cuenta con un worker remoto de alto rendimiento corriendo **Qwen4-
 | **Visión** | **Activa** (`input_modalities: ["text", "image"]`, `mmproj-BF16`) |
 | **Concurrencia** | **1 request activo a la vez** (`--parallel 1`) + **caché de 4 conversaciones**: hasta 4 workers en paralelo reusan 92–99% del prompt por turno |
 | **Expertos en VRAM** | **100%** (`10,240 / 10,240`, `~18.6–19.4 / 22.3 GiB` útiles) |
-| **Arranque en frío** | ~4–5 min (descarga ~39.3 GB en ~115s + carga ~2 min) |
+| **Arranque en frío** | ~8 min (descarga ~2 min + verificación ~4 min + carga ~2 min) |
 | **Prefill (warm)** | ~1,300–2,150 tok/s (11K tokens en ~5–6s) |
 | **Decode (warm)** | ~50–80 tok/s en prompts cortos; 82–136 tok/s con 4 workers reales de 29K–48K tokens (60–92% aceptación MTP) |
-| **Costo real** | **~1.88 CU/hora de reloj** (Colab cobra tiempo de VM, NO tokens) |
+| **Costo real** | **~2.73 CU/hora de reloj** (Colab cobra tiempo de VM, NO tokens) |
 
 > **Nota sobre warmup:** el primer request tras el arranque en frío suele ser más lento (~30–40 tok/s) mientras se calientan las páginas de la tabla PLE (`20.3 GiB` en RAM) y los clocks de la L4. A partir del 2.º turno alcanza velocidad plena.
 
@@ -59,7 +59,7 @@ curl -fsS --max-time 2 http://127.0.0.1:8080/_watchdog/status
   ```bash
   setsid __REPO_DIR__/launch_local.sh > /tmp/colab-qwen4-strata.log 2>&1 < /dev/null &
   ```
-  Esperar hasta que `http://127.0.0.1:8080/v1/models` responda (típico: 4–5 min en frío). Monitorear avance en `/tmp/colab-qwen4-strata.log`.
+  Esperar hasta que `http://127.0.0.1:8080/v1/models` responda (típico: ~8 min en frío). Monitorear avance en `/tmp/colab-qwen4-strata.log`.
   * *Troubleshooting `HTTP 503` al asignar L4:* el frontend de Google corta la asignación a los ~30 s. `launch_local.sh` ya reintenta con backoff (`COLAB_CLI_ASSIGN_RETRIES=3`, 10/20/40 s); **no** agregues loops propios, pueden gatillar rate-limit de la cuenta. Si igual falla, pedile al usuario que conecte una **GPU L4** desde `https://colab.research.google.com` (*Entorno de ejecución → Cambiar tipo*) y volvé a correr `launch_local.sh`: adopta ese runtime como `qwen4-strata-l4`. Esto también sirve para aceptar los términos si es la primera vez que la cuenta usa GPU paga.
   * **Ojo con la adopción:** el launcher adopta cualquier runtime del tipo de GPU pedido que esté activo en la cuenta y no esté registrado en el CLI, y `colab stop` o el watchdog lo apagan al terminar. Si el usuario tiene otro notebook corriendo en una L4, avisale antes de lanzar.
 * **Para sesión interactiva humana con Pi:** correr `cpi` (o `cpi -c`).
@@ -79,7 +79,7 @@ curl -fsS --max-time 2 http://127.0.0.1:8080/_watchdog/status
   * Consultas rápidas (`reasoning_effort: "none"`): `temperature=0.7`, `top_p=0.80`, `top_k=20`, `presence_penalty=1.5`.
 
 ### Paso 4 — Apagar al terminar el bloque de trabajo (ahorra CU)
-Aunque existe un **watchdog automático** (`IDLE_TIMEOUT_MIN=20`, `HARD_TTL_HOURS=3`), si sabés que terminaste la tanda de trabajo, apagá la VM de inmediato para no regalar 20 min de CU (~0.63 CU):
+Aunque existe un **watchdog automático** (`IDLE_TIMEOUT_MIN=20`, `HARD_TTL_HOURS=3`), si sabés que terminaste la tanda de trabajo, apagá la VM de inmediato para no regalar 20 min de CU (~0.9 CU):
 ```bash
 __REPO_DIR__/.venv/bin/colab stop -s qwen4-strata-l4
 __REPO_DIR__/.venv/bin/colab sessions
