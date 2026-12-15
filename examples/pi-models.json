@@ -1,0 +1,60 @@
+{
+  "providers": {
+    "colab-strata": {
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "strata",
+      "models": [
+        {
+          "id": "qwen4-35b-a3b-gsq-rco-iq3_s",
+          "input": [
+            "text",
+            "image"
+          ],
+          "name": "Qwen4 35B A3B IQ3_S Abliterated (Colab L4 · 256K · Vision · MTP)",
+          "contextWindow": 262144,
+          "maxTokens": 24576,
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": "xhigh"
+          },
+          "compat": {
+            "thinkingFormat": "qwen",
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "thinkingTokenBudgetField": "thinking_budget_tokens"
+          }
+        },
+        {
+          "id": "qwen4-35b-a3b-balanced",
+          "input": [
+            "text"
+          ],
+          "name": "Qwen4 35B A3B Balanced (Colab L4/A100 · Strata MTP)",
+          "contextWindow": 65536,
+          "maxTokens": 24576,
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": "xhigh"
+          },
+          "compat": {
+            "thinkingFormat": "qwen",
+            "supportsReasoningEffort": true,
+            "maxTokensField": "max_tokens",
+            "thinkingTokenBudgetField": "thinking_budget_tokens"
+          }
+        }
+      ]
+    }
+  }
+}

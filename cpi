@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# cpi — Abre Pi directamente conectado a Qwen4-35B-A3B (Strata) en Google Colab L4.
+# Si el túnel en 127.0.0.1:8080 todavía no está activo, levanta launch_local.sh automáticamente,
+# espera a que el modelo esté listo y abre Pi con colab-strata/qwen4-35b-a3b-balanced seleccionado.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+
+if [[ -f "${SCRIPT_DIR}/config.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${SCRIPT_DIR}/config.env"
+  set +a
+fi
+
+PROXY_PORT="${PROXY_PORT:-8080}"
+COLAB_SESSION="${COLAB_SESSION:-qwen4-strata-l4}"
+IDLE_TIMEOUT_MIN="${IDLE_TIMEOUT_MIN:-20}"
+PI_MODEL="${CPI_MODEL:-colab-strata/qwen4-35b-a3b-gsq-rco-iq3_s}"
+LOG_FILE="/tmp/colab-qwen4-strata.log"
+
+export PATH="${SCRIPT_DIR}/.venv/bin:${HOME}/.local/bin:${PATH}"
+
+if ! command -v pi >/dev/null 2>&1; then
+  echo "[cpi] ERROR: 'pi' no encontrado en PATH." >&2
+  exit 1
+fi
+
+is_ready() {
+  curl -fsS --max-time 2 "http://127.0.0.1:${PROXY_PORT}/_watchdog/status" >/dev/null 2>&1 \
+    && curl -fsS --max-time 2 "http://127.0.0.1:${PROXY_PORT}/v1/models" >/dev/null 2>&1
+}
+
+STARTED_BY_CPI=0
+LAUNCHER_PID=""
+
+if is_ready; then
+  echo "[cpi] Qwen4-35B-A3B (Colab) ya está activo en 127.0.0.1:${PROXY_PORT}."
+else
+  echo "[cpi] Prendiendo Qwen4-35B-A3B en Google Colab (log completo: ${LOG_FILE})..."
+  : > "${LOG_FILE}"
+  # setsid desvincula el launcher de la terminal interactiva de Pi para que Ctrl+C en Pi no mate el túnel
+  setsid bash "${SCRIPT_DIR}/launch_local.sh" > "${LOG_FILE}" 2>&1 < /dev/null &
+  LAUNCHER_PID=$!
+  STARTED_BY_CPI=1
+
+  # Mostrar progreso en tiempo real mientras carga
+  tail -n 0 -f "${LOG_FILE}" &
+  TAIL_PID=$!
+  stop_tail() {
+    kill "${TAIL_PID}" 2>/dev/null || true
+    wait "${TAIL_PID}" 2>/dev/null || true
+  }
+
+  cleanup_boot_interrupt() {
+    stop_tail
+    echo ""
+    echo "[cpi] Arranque interrumpido. Deteniendo launcher local..."
+    kill -TERM -"${LAUNCHER_PID}" 2>/dev/null || kill -TERM "${LAUNCHER_PID}" 2>/dev/null || true
+    exit 130
+  }
+  trap cleanup_boot_interrupt INT TERM
+
+  while ! is_ready; do
+    if ! kill -0 "${LAUNCHER_PID}" 2>/dev/null; then
+      stop_tail
+      echo "[cpi] ERROR: launch_local.sh finalizó antes de que el servidor respondiera. Revisá ${LOG_FILE}." >&2
+      exit 1
+    fi
+    sleep 2
+  done
+
+  stop_tail
+  trap - INT TERM
+  echo "[cpi] Servidor listo. Abriendo Pi con ${PI_MODEL}..."
+fi
+
+# Abrir Pi con el modelo de Colab ya seleccionado (pasando cualquier flag extra: -c, -p, etc.)
+set +e
+pi --model "${PI_MODEL}" "$@"
+PI_RC=$?
+set -e
+
+if [[ -t 0 ]]; then
+  echo ""
+  read -r -p "[cpi] ¿Apagar la VM de Colab ('${COLAB_SESSION}') ahora? [s/N] " answer || answer="N"
+  case "${answer:-N}" in
+    [SsYy]*)
+      echo "[cpi] Apagando VM '${COLAB_SESSION}' y cerrando túnel..."
+      if [[ "${STARTED_BY_CPI}" -eq 1 && -n "${LAUNCHER_PID}" ]] && kill -0 "${LAUNCHER_PID}" 2>/dev/null; then
+        kill -TERM -"${LAUNCHER_PID}" 2>/dev/null || kill -TERM "${LAUNCHER_PID}" 2>/dev/null || true
+      fi
+      pkill -f "colab-qwen4-strata/launch_local.sh" 2>/dev/null || true
+      colab stop -s "${COLAB_SESSION}" || true
+      ;;
+    *)
+      echo "[cpi] Sesión dejada activa (reabrir 'cpi' será instantáneo; el watchdog la apagará tras ${IDLE_TIMEOUT_MIN} min idle)."
+      ;;
+  esac
+fi
+
+exit "${PI_RC}"

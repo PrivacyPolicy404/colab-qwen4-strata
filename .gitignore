@@ -1,0 +1,12 @@
+# Configuración local con secretos (HF_TOKEN, etc.)
+config.env
+.env
+
+# Python / tests
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Logs locales
+*.log

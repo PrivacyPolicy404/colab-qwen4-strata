@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+# colab_bootstrap.sh — Ejecuta dentro de Google Colab (GPU L4)
+# Instala Strata, descarga Qwen4-35B-A3B (Balanced + PLE-Q8_0 + MTP) al SSD local,
+# levanta Strata en 127.0.0.1:8081 y arranca watchdog_proxy.py en foreground en 127.0.0.1:8080.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Cargar variables desde config.env si existe junto al script o en /content
+for env_file in "${SCRIPT_DIR}/config.env" "/content/colab-qwen4-strata/config.env" "/content/config.env"; do
+  if [[ -f "${env_file}" ]]; then
+    echo "[bootstrap] Cargando configuración desde ${env_file}"
+    set -a
+    # shellcheck disable=SC1090
+    source "${env_file}"
+    set +a
+    break
+  fi
+done
+
+IDLE_TIMEOUT_MIN="${IDLE_TIMEOUT_MIN:-20}"
+HARD_TTL_HOURS="${HARD_TTL_HOURS:-3}"
+MODEL_PACK="${MODEL_PACK:-iq3s-abliterated}"
+CONTEXT_LEN="${CONTEXT_LEN:-262144}"
+KV_FORMAT="${KV_FORMAT:-int8}"
+PLE_QUANT="${PLE_QUANT:-q8}"
+STRATA_VISION="${STRATA_VISION:-on}"
+STRATA_DRAFT_VOCAB="${STRATA_DRAFT_VOCAB:-latin}"
+STRATA_PARALLEL="${STRATA_PARALLEL:-4}"
+STRATA_BATCH_MTP="${STRATA_BATCH_MTP:-1}"
+STRATA_EFFORT="${STRATA_EFFORT:-high}"
+STRATA_KV_STREAMING="${STRATA_KV_STREAMING:-}"
+STRATA_PORT="${STRATA_PORT:-8081}"
+REMOTE_PROXY_PORT="${REMOTE_PROXY_PORT:-8082}"
+PROXY_PORT="${PROXY_PORT:-8080}"
+STRATA_EXTRA_ARGS="${STRATA_EXTRA_ARGS:-}"
+HF_TOKEN="${HF_TOKEN:-}"
+
+MODEL_DIR="${MODEL_DIR:-/content/models/qwen4}"
+STRATA_LOG="${STRATA_LOG:-/tmp/strata.log}"
+
+PACK_FORMAT="strata"
+HF_REPO="strata-engine/Qwen4-35B-A3B-Strata"
+HF_PLE_REPO="strata-engine/Qwen4-35B-A3B-Strata"
+FILE_MTP=""
+SHARD1_LINK=""
+SHARD2_LINK=""
+
+case "${MODEL_PACK}" in
+  iq3s-abliterated)
+    PACK_FORMAT="gguf"
+    STRATA_MODEL_NAME="gsq-rco-iq3_s"
+    HF_REPO="SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF"
+    HF_PLE_REPO="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+    FILE_PACK="Qwen4-35B-A3B-GSQ-RCO-IQ3_S-abliterated-00001-of-00002.gguf"
+    SHARD1_LINK="Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"
+    SHARD2_LINK="Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf"
+    PACK_SLUG="qwen4-35b-a3b-gsq-rco-iq3_s"
+    ;;
+  iq3xxs-abliterated)
+    PACK_FORMAT="gguf"
+    STRATA_MODEL_NAME="gsq-rco-iq3_xxs-abliterated"
+    HF_REPO="SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF"
+    HF_PLE_REPO="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+    FILE_PACK="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"
+    SHARD2_LINK="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00002-of-00002.gguf"
+    PACK_SLUG="qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated"
+    ;;
+  iq3s)
+    PACK_FORMAT="gguf"
+    STRATA_MODEL_NAME="gsq-rco-iq3_s"
+    HF_REPO="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+    HF_PLE_REPO="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+    FILE_PACK="Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"
+    SHARD2_LINK="Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf"
+    PACK_SLUG="qwen4-35b-a3b-gsq-rco-iq3_s"
+    ;;
+  iq3xxs)
+    PACK_FORMAT="gguf"
+    STRATA_MODEL_NAME="gsq-rco-iq3_xxs"
+    HF_REPO="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+    HF_PLE_REPO="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+    FILE_PACK="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+    SHARD2_LINK="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf"
+    PACK_SLUG="qwen4-35b-a3b-gsq-rco-iq3_xxs"
+    ;;
+  compact-v3)
+    STRATA_MODEL_NAME="compact"
+    FILE_PACK="Qwen4-35B-A3B-Compact-v3.strata"
+    PACK_SLUG="qwen4-35b-a3b-compact"
+    FILE_MTP="Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata"
+    ;;
+  compact)
+    STRATA_MODEL_NAME="compact"
+    FILE_PACK="Qwen4-35B-A3B-Compact.strata"
+    PACK_SLUG="qwen4-35b-a3b-compact"
+    FILE_MTP="Qwen4-35B-A3B-MTP.strata"
+    ;;
+  balanced-v3)
+    STRATA_MODEL_NAME="balanced"
+    FILE_PACK="Qwen4-35B-A3B-Balanced-v3.strata"
+    PACK_SLUG="qwen4-35b-a3b-balanced"
+    FILE_MTP="Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata"
+    ;;
+  balanced)
+    STRATA_MODEL_NAME="balanced"
+    FILE_PACK="Qwen4-35B-A3B-Balanced.strata"
+    PACK_SLUG="qwen4-35b-a3b-balanced"
+    FILE_MTP="Qwen4-35B-A3B-MTP.strata"
+    ;;
+  *)
+    echo "[bootstrap] ERROR: MODEL_PACK desconocido '${MODEL_PACK}'." >&2
+    exit 1
+    ;;
+esac
+
+if [[ "${PACK_FORMAT}" == "gguf" ]]; then
+  if [[ "${PLE_QUANT}" == "bf16" ]]; then
+    FILE_PLE="ngram/Qwen4-35B-A3B-ngram-BF16.gguf"
+  else
+    FILE_PLE="ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
+  fi
+else
+  if [[ "${PLE_QUANT}" == "q4" ]]; then
+    FILE_PLE="Qwen4-35B-A3B-PLE-Q4.gguf"
+  else
+    FILE_PLE="Qwen4-35B-A3B-PLE-Q8_0.gguf"
+  fi
+fi
+
+# Asegurar rutas habituales donde install.sh puede ubicar el binario de Strata
+export PATH="${HOME}/.local/bin:${HOME}/.strata/bin:/usr/local/bin:${PATH}"
+
+if [[ -n "${HF_TOKEN}" ]]; then
+  export HF_TOKEN
+  export HUGGING_FACE_HUB_TOKEN="${HF_TOKEN}"
+fi
+
+echo "================================================================"
+echo "[bootstrap] Qwen4-35B-A3B (${MODEL_PACK}) + Strata en Google Colab"
+echo "[bootstrap] CONTEXT_LEN=${CONTEXT_LEN} | KV=${KV_FORMAT} | PLE=${PLE_QUANT} | VISION=${STRATA_VISION} | PARALLEL=${STRATA_PARALLEL} | BATCH_MTP=${STRATA_BATCH_MTP} | DRAFT_VOCAB=${STRATA_DRAFT_VOCAB}"
+echo "[bootstrap] STRATA_PORT=${STRATA_PORT} | REMOTE_PROXY_PORT=${REMOTE_PROXY_PORT} | IDLE_TIMEOUT_MIN=${IDLE_TIMEOUT_MIN} | HARD_TTL_HOURS=${HARD_TTL_HOURS}"
+echo "================================================================"
+
+# 1. Verificar GPU y espacio libre en /content
+echo "[bootstrap] 1/6 Verificando GPU y espacio en /content..."
+if ! command -v nvidia-smi >/dev/null 2>&1; then
+  echo "[bootstrap] ERROR: nvidia-smi no encontrado. ¿Este runtime tiene GPU L4?" >&2
+  exit 1
+fi
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
+
+AVAIL_GB="$(df -BG --output=avail /content | tail -n 1 | tr -dc '0-9')"
+echo "[bootstrap] Espacio libre en /content: ${AVAIL_GB} GB (requerido ~46 GB)"
+if [[ -n "${AVAIL_GB}" && "${AVAIL_GB}" -lt 48 ]]; then
+  echo "[bootstrap] ADVERTENCIA: Espacio libre en /content (${AVAIL_GB} GB) podría resultar justo para ~44.8 GB de pesos." >&2
+fi
+
+# 2. Instalar dependencias mínimas de Python
+echo "[bootstrap] 2/6 Instalando dependencias Python (huggingface_hub, hf_transfer, aiohttp)..."
+pip install -q --upgrade huggingface_hub hf_transfer aiohttp
+
+# 3. Instalar Strata CLI sin interacción
+echo "[bootstrap] 3/6 Instalando Strata CLI..."
+if ! command -v strata >/dev/null 2>&1; then
+  curl -fsSL https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o /tmp/install_strata.sh
+  sh /tmp/install_strata.sh
+  rm -f /tmp/install_strata.sh
+fi
+
+# Re-explorar PATH por si install.sh instaló en una ruta nueva
+for candidate in "${HOME}/.local/bin" "${HOME}/.strata/bin" "${HOME}/.cargo/bin" "/usr/local/bin"; do
+  if [[ -x "${candidate}/strata" && ":${PATH}:" != *":${candidate}:"* ]]; then
+    export PATH="${candidate}:${PATH}"
+  fi
+done
+
+if ! command -v strata >/dev/null 2>&1; then
+  echo "[bootstrap] ERROR: No se encontró el binario 'strata' tras la instalación." >&2
+  exit 1
+fi
+
+echo "[bootstrap] Strata instalado en: $(command -v strata)"
+strata --version || true
+
+# 4. Descargar únicamente los archivos requeridos al SSD local (/content/models/qwen4)
+echo "[bootstrap] 4/6 Descargando pesos (${MODEL_PACK}) a ${MODEL_DIR} (HF_XET_HIGH_PERFORMANCE=1)..."
+mkdir -p "${MODEL_DIR}"
+export HF_HUB_ENABLE_HF_TRANSFER=1
+export HF_XET_HIGH_PERFORMANCE=1
+
+hf_dl() {
+  local repo="$1"
+  shift
+  if command -v huggingface-cli >/dev/null 2>&1; then
+    huggingface-cli download "${repo}" "$@" --local-dir "${MODEL_DIR}"
+  elif command -v hf >/dev/null 2>&1; then
+    hf download "${repo}" "$@" --local-dir "${MODEL_DIR}"
+  else
+    python3 - "${repo}" "${MODEL_DIR}" "$@" <<'PYEOF'
+import os, sys
+from huggingface_hub import snapshot_download
+repo, local_dir = sys.argv[1], sys.argv[2]
+patterns = [sys.argv[i + 1] for i in range(3, len(sys.argv), 2) if sys.argv[i] == "--include"]
+snapshot_download(repo_id=repo, allow_patterns=patterns, local_dir=local_dir, token=os.environ.get("HF_TOKEN") or None)
+PYEOF
+  fi
+}
+
+DL_START="$(date +%s)"
+if [[ "${PACK_FORMAT}" == "gguf" ]]; then
+  hf_dl "${HF_REPO}" --include "${FILE_PACK}"
+  if [[ "${STRATA_VISION}" != "off" ]]; then
+    hf_dl "${HF_PLE_REPO}" --include "${FILE_PLE}" --include "mmproj-Qwen4-35B-A3B-BF16.gguf"
+  else
+    hf_dl "${HF_PLE_REPO}" --include "${FILE_PLE}"
+  fi
+  # Tokenizer externo (~18 MB) como respaldo si Strata lo requiere al preparar el pack
+  hf_dl "strata-engine/Qwen4-35B-A3B-Strata" --include "tokenizer/*"
+  if [[ -n "${SHARD1_LINK}" && "${SHARD1_LINK}" != "${FILE_PACK}" ]]; then
+    ln -sfn "${MODEL_DIR}/${FILE_PACK}" "${MODEL_DIR}/${SHARD1_LINK}"
+  fi
+  ln -sfn "${MODEL_DIR}/${FILE_PLE}" "${MODEL_DIR}/${SHARD2_LINK}"
+else
+  STRATA_DL_ARGS=(
+    --include "${FILE_PACK}"
+    --include "${FILE_PLE}"
+    --include "${FILE_MTP}"
+    --include "tokenizer/*"
+  )
+  if [[ "${STRATA_VISION}" != "off" ]]; then
+    STRATA_DL_ARGS+=(--include "Qwen4-35B-A3B-Vision.strata")
+  fi
+  hf_dl "${HF_REPO}" "${STRATA_DL_ARGS[@]}"
+fi
+DL_END="$(date +%s)"
+echo "[bootstrap] Descarga completada en $((DL_END - DL_START)) segundos."
+
+for f in "${FILE_PACK}" "${FILE_PLE}"; do
+  if [[ ! -f "${MODEL_DIR}/${f}" ]]; then
+    echo "[bootstrap] ERROR: Archivo requerido no encontrado tras descarga: ${MODEL_DIR}/${f}" >&2
+    exit 1
+  fi
+done
+if [[ -n "${FILE_MTP}" && ! -f "${MODEL_DIR}/${FILE_MTP}" ]]; then
+  echo "[bootstrap] ERROR: Archivo MTP requerido no encontrado: ${MODEL_DIR}/${FILE_MTP}" >&2
+  exit 1
+fi
+if [[ ! -f "${MODEL_DIR}/tokenizer/tokenizer.json" && ! -f "${MODEL_DIR}/tokenizer/vocab.json" ]]; then
+  echo "[bootstrap] ERROR: Tokenizer requerido no encontrado tras descarga en ${MODEL_DIR}/tokenizer" >&2
+  exit 1
+fi
+# Strata busca el tokenizer en /content/packs/<slug>/tokenizer cuando corre desde /content
+mkdir -p "/content/packs/${PACK_SLUG}"
+ln -sfn "${MODEL_DIR}/tokenizer" "/content/packs/${PACK_SLUG}/tokenizer"
+ls -lh "${MODEL_DIR}/${FILE_PACK}" "${MODEL_DIR}/${FILE_PLE}" "${MODEL_DIR}/tokenizer/tokenizer.json"
+
+# Intentar desbloquear RLIMIT_MEMLOCK si el contenedor lo permite (Strata usa --ple-io ram automáticamente)
+ulimit -l unlimited 2>/dev/null || true
+
+# 5. Lanzar Strata en 127.0.0.1:${STRATA_PORT} (headless, MTP on, hot-swap automático)
+echo "[bootstrap] 5/6 Inspeccionando 'strata launch --help' y lanzando Strata..."
+LAUNCH_HELP="$(strata launch --help 2>&1 || true)"
+printf '%s\n' "${LAUNCH_HELP}" > /tmp/strata_launch_help.txt
+
+build_strata_cmd() {
+  # Permite override completo si el usuario define STRATA_CMD en config.env
+  if [[ -n "${STRATA_CMD:-}" ]]; then
+    # shellcheck disable=SC2206
+    STRATA_ARGV=(${STRATA_CMD})
+    return
+  fi
+
+  LOCAL_MODEL_ARG="${MODEL_DIR}/${SHARD1_LINK:-${FILE_PACK}}"
+  STRATA_ARGV=(
+    strata launch
+    --family qwen4-35b-a3b
+    --model "${STRATA_MODEL_NAME}"
+    --model-path "${LOCAL_MODEL_ARG}"
+    --context "${CONTEXT_LEN}"
+    --kv "${KV_FORMAT}"
+    --parallel "${STRATA_PARALLEL}"
+    --effort "${STRATA_EFFORT}"
+    --mtp on
+    --vision "${STRATA_VISION}"
+    --access local
+    --port "${STRATA_PORT}"
+    --no-api-key
+    --restart
+    --yes
+    --no-tui
+  )
+  if [[ -n "${STRATA_DRAFT_VOCAB}" ]]; then
+    STRATA_ARGV+=(--draft-vocab "${STRATA_DRAFT_VOCAB}")
+  fi
+  if [[ "${STRATA_BATCH_MTP}" == "1" && "${STRATA_PARALLEL}" -gt 1 ]]; then
+    export STRATA_BATCH_MTP=1
+    STRATA_ARGV+=(--set "STRATA_BATCH_MTP=1")
+  fi
+  if [[ -n "${STRATA_KV_STREAMING}" ]]; then
+    STRATA_ARGV+=(--set "kv-streaming=${STRATA_KV_STREAMING}")
+  fi
+  if [[ "${PACK_FORMAT}" == "strata" ]]; then
+    STRATA_ARGV+=(--ple "${PLE_QUANT}")
+  fi
+
+  if [[ -n "${STRATA_EXTRA_ARGS}" ]]; then
+    # shellcheck disable=SC2206
+    STRATA_ARGV+=(${STRATA_EXTRA_ARGS})
+  fi
+}
+
+build_strata_cmd
+echo "[bootstrap] Comando Strata: ${STRATA_ARGV[*]}"
+: > "${STRATA_LOG}"
+
+# En Strata >= 0.2.26, `strata launch --no-tui --yes` arranca el motor en background,
+# imprime la dirección del servidor y retorna con código 0.
+set +e
+"${STRATA_ARGV[@]}" 2>&1 | tee -a "${STRATA_LOG}"
+LAUNCH_RC=${PIPESTATUS[0]}
+set -e
+
+if [[ "${LAUNCH_RC}" -ne 0 ]]; then
+  echo "[bootstrap] ERROR: 'strata launch' falló con código ${LAUNCH_RC}." >&2
+  echo "[bootstrap] --- strata launch --help (primeras 60 líneas) ---" >&2
+  head -n 60 /tmp/strata_launch_help.txt >&2 || true
+  exit "${LAUNCH_RC}"
+fi
+
+# Esperar a que Strata responda en /v1/models
+HEALTH_URL="http://127.0.0.1:${STRATA_PORT}/v1/models"
+MAX_WAIT_SEC="${STRATA_STARTUP_TIMEOUT_SEC:-600}"
+WAITED=0
+echo "[bootstrap] Esperando healthcheck en ${HEALTH_URL} (timeout=${MAX_WAIT_SEC}s)..."
+while true; do
+  if curl -fsS --max-time 3 "${HEALTH_URL}" >/dev/null 2>&1; then
+    echo "[bootstrap] Strata listo y respondiendo en ${HEALTH_URL} (${WAITED}s)."
+    break
+  fi
+
+  if [[ "${WAITED}" -ge "${MAX_WAIT_SEC}" ]]; then
+    echo "[bootstrap] ERROR: Timeout esperando ${HEALTH_URL} tras ${MAX_WAIT_SEC}s. Log en ${STRATA_LOG}:" >&2
+    tail -n 60 "${STRATA_LOG}" >&2 || true
+    exit 1
+  fi
+
+  sleep 2
+  WAITED=$((WAITED + 2))
+  if (( WAITED % 20 == 0 )); then
+    echo "[bootstrap] ... esperando carga del modelo (${WAITED}s)"
+  fi
+done
+
+# Registrar estado y logs del motor Strata en /tmp/strata.log para diagnóstico
+{
+  echo "=== strata launch --status ==="
+  strata launch --status 2>&1 || true
+  echo "=== engine log ==="
+  for elog in /root/.local/state/strata/launch/*.engine.log /root/.local/state/strata/runtime/*.server.log; do
+    if [[ -f "${elog}" ]]; then
+      echo "--- ${elog} ---"
+      tail -n 60 "${elog}" 2>&1 || true
+    fi
+  done
+  echo "=== /v1/models ==="
+  curl -fsS "${HEALTH_URL}" 2>&1 || true
+  echo ""
+} | tee -a "${STRATA_LOG}"
+
+# Intentar detectar PID del proceso escuchando en STRATA_PORT (además de usar `strata launch --stop`)
+STRATA_PID="$(ss -tlnp 2>/dev/null | grep -E ":${STRATA_PORT}[[:space:]]" | grep -oE 'pid=[0-9]+' | head -n 1 | cut -d= -f2 || true)"
+if [[ -n "${STRATA_PID}" ]]; then
+  echo "[bootstrap] PID detectado escuchando en :${STRATA_PORT}: ${STRATA_PID}"
+fi
+
+# 6. Lanzar watchdog_proxy.py en foreground (en REMOTE_PROXY_PORT, ya que Colab usa :8080 para Jupyter)
+echo "[bootstrap] 6/6 Iniciando watchdog_proxy.py en 127.0.0.1:${REMOTE_PROXY_PORT} -> 127.0.0.1:${STRATA_PORT}..."
+WATCHDOG_ARGS=(
+  --listen-host 127.0.0.1
+  --listen-port "${REMOTE_PROXY_PORT}"
+  --upstream-url "http://127.0.0.1:${STRATA_PORT}"
+  --strata-stop-cmd "strata launch --stop"
+  --idle-timeout-min "${IDLE_TIMEOUT_MIN}"
+  --hard-ttl-hours "${HARD_TTL_HOURS}"
+)
+if [[ -n "${STRATA_PID}" ]]; then
+  WATCHDOG_ARGS+=(--strata-pid "${STRATA_PID}")
+fi
+
+exec python3 "${SCRIPT_DIR}/watchdog_proxy.py" "${WATCHDOG_ARGS[@]}"
