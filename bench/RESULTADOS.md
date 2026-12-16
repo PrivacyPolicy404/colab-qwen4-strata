@@ -58,18 +58,24 @@ Límites: una corrida en frío y una en caliente por config, thinking off, sin a
 
 2026-12-15/16, `iq3s-abliterated`, Strata 0.2.32, una corrida por variante. Segundos desde el inicio del bootstrap.
 
-| Hito | **PLE en RAM, sin hashear (elegida)** | PLE en RAM, Strata hashea el modelo | PLE en disco |
-| --- | --- | --- | --- |
-| Pesos descargados | 64 | 57 | ~119 |
-| `strata launch` empieza a revisar los archivos | 72 | 68 | 194 |
-| Modelo preparado | 169 | 256 | 351 |
-| **Respondiendo** | **235** | 325 | 479 |
+| Hito | **Modelo ya preparado (elegida)** | PLE en RAM, sin hashear | PLE en RAM, Strata hashea el modelo | PLE en disco |
+| --- | --- | --- | --- | --- |
+| Pesos descargados | 72 | 64 | 57 | ~119 |
+| `strata launch` empieza a revisar los archivos | 78 | 72 | 68 | 194 |
+| Modelo preparado | 84 | 169 | 256 | 351 |
+| **Respondiendo** | **154** | 235 | 325 | 479 |
 
-- Las dos primeras reusaron una VM, tras borrar modelo, Strata y motor. Antes de solapar etapas, el arranque tardaba unos
+- Las tres primeras reusaron una VM, tras borrar modelo, Strata y motor. Antes de solapar etapas, el arranque tardaba unos
   11-12 min (estimado, sin marcas de tiempo).
+- La segunda columna, repetida en una VM nueva, dio 253 s.
 - La red varía: otra corrida con la PLE en disco tardó 691 s porque la descarga llevó 393 s.
 - Nadie verifica el contenido de los archivos. Strata comparaba el shard abliterated con el SHA-256 del oficial, así que
   nunca coincidía y lo usaba igual. Verificarlo en segundo plano, mientras Strata carga, dio 252 s.
+
+Con `PREPARED_REPO` se baja la copia que Strata arma para el motor, y un archivo hueco (64 MB del principio y 2 MB del
+final, reales) en lugar del shard original: Strata solo mira su tamaño, el encabezado y los extremos. El bootstrap comprueba
+antes que los sellos coincidan (si no, baja el original) y después que la copia no se haya rearmado. Respuestas correctas y
+misma velocidad: prefill 2.300-2.500 tok/s, decode 102-135 tok/s.
 
 Velocidad con la PLE en RAM (`--ple-io mmap`), sin un test idéntico con la PLE en disco:
 
@@ -80,8 +86,8 @@ Velocidad con la PLE en RAM (`--ple-io mmap`), sin un test idéntico con la PLE 
 
 Con 4 chats de ese tamaño entran unos 3 en los 7 GB de RAM; el resto pasó al disco (~1,7 GB por chat) y volvió de ahí.
 
-Límites medidos: la carga de los expertos lee del disco a ~378 MB/s, su máximo. Strata además escribe otra copia de
-16 GB del modelo para el motor (~65 s). Modelo, copia y PLE suman ~54,5 GB: no entran todos en los 53 GB de RAM.
+Límites medidos: la carga de los expertos lee del disco a ~378 MB/s, su máximo. Sin `PREPARED_REPO`, Strata además
+escribe otra copia de 16 GB del modelo para el motor (~65 s). Modelo, copia y PLE suman ~54,5 GB: no entran todos en los 53 GB de RAM.
 
 Probado sin mejora: sacar el shard original de la caché de páginas mientras se arma la copia. El relleno de 32 bytes no
 puede quedar en la PLE: el motor exige su tamaño exacto, por eso se quita antes de que la abra.

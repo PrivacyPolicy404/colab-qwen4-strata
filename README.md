@@ -16,7 +16,7 @@ Pensado tanto para uso interactivo con [**Pi**](https://pi.dev) (comando de 1 pa
 | **Visión** | **Activa** (`mmproj-Qwen4-35B-A3B-BF16.gguf`, ideal para debugging visual de juegos/UI) |
 | **Concurrencia** | **`--parallel 1`** + caché de **4 conversaciones** (11.5 GiB RAM + 32 GiB SSD): 4 workers en paralelo reusan **92–99%** del prompt en cada turno *(ver [Paralelismo](#paralelismo---parallel-1-vs-4))* |
 | **Razonamiento** | `off` / `low` / `high` *(default)* / `xhigh` (on-demand) |
-| **Arranque en frío** | ~4 min (descarga de ~39.3 GB en **~1 min** si la red acompaña, preparación ~2 min, carga ~1 min; ver [etapas](bench/RESULTADOS.md#arranque-en-frío)) |
+| **Arranque en frío** | ~2,5 min (descarga de ~41 GB en **~1 min** si la red acompaña, carga ~1 min; ver [etapas](bench/RESULTADOS.md#arranque-en-frío)) |
 | **Prefill (warm)** | **`1,300 – 2,150 tok/s`** (11K tokens en ~5–6 s) |
 | **Decode (warm)** | **`50 – 80 tok/s`** en prompts cortos; **`82 – 136 tok/s`** con 4 workers reales de 29K–48K tokens (**60 – 92%** aceptación MTP) |
 | **Consumo real** | **`~2.73 CU/hora`** de reloj (según `colab usage`, diciembre 2026; ~73 h con 200 CU; agrupar 2–4 workers en una misma tanda amortiza el arranque y el idle) |
@@ -96,7 +96,7 @@ cpi @captura.png          # Abre Pi adjuntando una captura de pantalla para debu
 **Qué hace `cpi` paso a paso por detrás:**
 1. **Chequea si el servidor ya está vivo** en `http://127.0.0.1:8080/v1/models`.
    * Si ya está encendido (por ejemplo, cerraste Pi hace 5 minutos y lo volvés a abrir), **abre Pi al instante (0 segundos)**.
-   * Si no está encendido, lanza `./launch_local.sh` desacoplado en segundo plano (en su propia sesión, log en `/tmp/colab-qwen4-strata.log`), te muestra el progreso en vivo (descarga + carga de Strata en la L4, ~4 min en frío) y espera a que el endpoint responda.
+   * Si no está encendido, lanza `./launch_local.sh` desacoplado en segundo plano (en su propia sesión, log en `/tmp/colab-qwen4-strata.log`), te muestra el progreso en vivo (descarga + carga de Strata en la L4, ~2,5 min en frío) y espera a que el endpoint responda.
 2. **Abre Pi automáticamente** con `--model colab-strata/qwen4-35b-a3b-gsq-rco-iq3_s` seleccionado (**256K ctx**, **visión activa**, **MTP**, niveles `off` / `low` / `high` / `xhigh` alternables con `Shift+Tab`).
 3. **Al salir de Pi**, te pregunta:
    `[cpi] ¿Apagar la VM de Colab ('qwen4-strata-l4') ahora? [s/N]`
@@ -121,7 +121,7 @@ Para que **cualquier agente en cualquier proyecto de tu PC** sepa que tiene este
 > **Si instalás otro agente después** (por ejemplo Claude Code o Codex), volvé a correr `./setup.sh --skip-venv --yes` para crear automáticamente los symlinks globales faltantes.
 
 **Cómo aprovecha un orquestador esta skill global:**
-* **No enciende la L4 para trivialidades:** evita pagar ~4 min de arranque en frío por una sola pregunta corta.
+* **No enciende la L4 para trivialidades:** evita pagar ~2,5 min de arranque en frío por una sola pregunta corta.
 * **Despacha 2 a 4 workers en la misma tanda:** como Colab cobra por **tiempo de reloj (~2.73 CU/h)** y no por tokens, agrupar subtareas evita pagar arranques e idle repetidos. Strata atiende un turno a la vez pero mantiene las 4 conversaciones en caché, así que los turnos de cada worker son cortos (prefill <2 s, decode 80–135 tok/s). Preferir workers **interactivos** (por ejemplo `pi` en terminales persistentes como Herdr `hc run --bg`) sobre `pi -p` one-shot, para que queden visibles y reusen su caché.
 * **Calibra el esfuerzo (`reasoning_effort`):** manda `low` para tareas mecánicas (logs, búsquedas, describir capturas simples), `high` para coding/debugging normal y `xhigh` solo on-demand en bugs difíciles.
 * **Debugging visual automatizado:** puede pasar capturas de pantalla (`@captura.png` en Pi o `image_url` base64 en OpenAI API, idealmente ≤ 1080p) para detectar artefactos de UI o videojuegos.

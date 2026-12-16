@@ -39,7 +39,7 @@ HF_TOKEN="${HF_TOKEN:-}"
 # Versiones fijas (ver README > "Versiones fijas"). "latest" / "main" vuelven al comportamiento flotante.
 STRATA_VERSION="${STRATA_VERSION:-0.2.32}"
 HF_REVISIONS="${HF_REVISIONS:-pinned}"
-PREPARED_REPO="${PREPARED_REPO:-}"
+PREPARED_REPO="${PREPARED_REPO-genericomab/qwen4-iq3s-abliterated-strata}"  # vacío a propósito = no usarlo
 PIP_DEPS=(huggingface_hub==2.7.0 hf_xet==1.8.2 aiohttp==3.14.5)
 
 MODEL_DIR="${MODEL_DIR:-/content/models/qwen4}"
@@ -257,6 +257,7 @@ hf_revision() {
     SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF) echo ea4df0da3fbb4f177ef21ebb3c6b01e6862de016 ;;
     ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) echo 6a7eea27f3085e7e74834fc20e4267ef8665f4db ;;
     strata-engine/Qwen4-35B-A3B-Strata) echo 7075570aadec5c33168c9295521d032bc2b83c48 ;;
+    genericomab/qwen4-iq3s-abliterated-strata) echo c69c9410d8818b321ad38ee212dca2bc005c5552 ;;
     *) echo main ;;
   esac
 }
