@@ -57,7 +57,7 @@ curl -fsS --max-time 2 http://127.0.0.1:8080/_watchdog/status
 ### Paso 2 — Encender la L4 si no está activa
 * **Para orquestadores / modo headless (background):**
   ```bash
-  python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+  python3 -c 'import os, sys; os.getpgrp() == os.getpid() and os.fork() and os._exit(0); os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
     __REPO_DIR__/launch_local.sh > /tmp/colab-qwen4-strata.log 2>&1 < /dev/null &
   ```
   Esperar hasta que `http://127.0.0.1:8080/v1/models` responda (típico: ~8 min en frío). Monitorear avance en `/tmp/colab-qwen4-strata.log`.
