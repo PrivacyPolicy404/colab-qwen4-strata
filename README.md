@@ -96,7 +96,7 @@ cpi @captura.png          # Abre Pi adjuntando una captura de pantalla para debu
 **Qué hace `cpi` paso a paso por detrás:**
 1. **Chequea si el servidor ya está vivo** en `http://127.0.0.1:8080/v1/models`.
    * Si ya está encendido (por ejemplo, cerraste Pi hace 5 minutos y lo volvés a abrir), **abre Pi al instante (0 segundos)**.
-   * Si no está encendido, lanza `./launch_local.sh` desacoplado en segundo plano (`setsid`, log en `/tmp/colab-qwen4-strata.log`), te muestra el progreso en vivo (descarga + carga de Strata en la L4, ~4–5 min en frío) y espera a que el endpoint responda.
+   * Si no está encendido, lanza `./launch_local.sh` desacoplado en segundo plano (en su propia sesión, log en `/tmp/colab-qwen4-strata.log`), te muestra el progreso en vivo (descarga + carga de Strata en la L4, ~4–5 min en frío) y espera a que el endpoint responda.
 2. **Abre Pi automáticamente** con `--model colab-strata/qwen4-35b-a3b-gsq-rco-iq3_s` seleccionado (**256K ctx**, **visión activa**, **MTP**, niveles `off` / `low` / `high` / `xhigh` alternables con `Shift+Tab`).
 3. **Al salir de Pi**, te pregunta:
    `[cpi] ¿Apagar la VM de Colab ('qwen4-strata-l4') ahora? [s/N]`

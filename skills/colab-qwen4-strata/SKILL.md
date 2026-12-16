@@ -57,7 +57,8 @@ curl -fsS --max-time 2 http://127.0.0.1:8080/_watchdog/status
 ### Paso 2 — Encender la L4 si no está activa
 * **Para orquestadores / modo headless (background):**
   ```bash
-  setsid __REPO_DIR__/launch_local.sh > /tmp/colab-qwen4-strata.log 2>&1 < /dev/null &
+  python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+    __REPO_DIR__/launch_local.sh > /tmp/colab-qwen4-strata.log 2>&1 < /dev/null &
   ```
   Esperar hasta que `http://127.0.0.1:8080/v1/models` responda (típico: 4–5 min en frío). Monitorear avance en `/tmp/colab-qwen4-strata.log`.
   * *Troubleshooting `HTTP 503` al asignar L4:* el frontend de Google corta la asignación a los ~30 s. `launch_local.sh` ya reintenta con backoff (`COLAB_CLI_ASSIGN_RETRIES=3`, 10/20/40 s); **no** agregues loops propios, pueden gatillar rate-limit de la cuenta. Si igual falla, pedile al usuario que conecte una **GPU L4** desde `https://colab.research.google.com` (*Entorno de ejecución → Cambiar tipo*) y volvé a correr `launch_local.sh`: adopta ese runtime como `qwen4-strata-l4`. Esto también sirve para aceptar los términos si es la primera vez que la cuenta usa GPU paga.

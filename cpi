@@ -40,8 +40,9 @@ if is_ready; then
 else
   echo "[cpi] Prendiendo Qwen4-35B-A3B en Google Colab (log completo: ${LOG_FILE})..."
   : > "${LOG_FILE}"
-  # setsid desvincula el launcher de la terminal interactiva de Pi para que Ctrl+C en Pi no mate el túnel
-  setsid bash "${SCRIPT_DIR}/launch_local.sh" > "${LOG_FILE}" 2>&1 < /dev/null &
+  # os.setsid desvincula el launcher de la terminal interactiva de Pi para que Ctrl+C en Pi no mate el túnel
+  python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+    bash "${SCRIPT_DIR}/launch_local.sh" > "${LOG_FILE}" 2>&1 < /dev/null &
   LAUNCHER_PID=$!
   STARTED_BY_CPI=1
 

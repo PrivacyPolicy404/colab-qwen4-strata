@@ -115,13 +115,18 @@ handle_interrupt() {
 
 trap handle_interrupt INT TERM
 
+# Uso: run_with_timeout SEGUNDOS COMANDO [ARGS...]
+run_with_timeout() {
+  python3 -c 'import os, signal, sys; signal.alarm(int(sys.argv[1])); os.execvp(sys.argv[2], sys.argv[2:])' "$@"
+}
+
 resolve_assign_proxy() {
   case "${COLAB_ASSIGN_PROXY}" in
     ""|none|off|NONE|OFF)
       return 0
       ;;
     auto|AUTO)
-      if timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/1080' 2>/dev/null; then
+      if run_with_timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/1080' 2>/dev/null; then
         echo "socks5h://127.0.0.1:1080"
       fi
       ;;
@@ -232,14 +237,14 @@ echo "[local] Creando directorio remoto ${REMOTE_DIR} y subiendo scripts..."
 exec_with_retry() {
   local attempt=1
   while [[ ${attempt} -le 4 ]]; do
-    if timeout 25 "${COLAB_BIN}" exec -s "${COLAB_SESSION}" --timeout 20 <<< "$1" >/dev/null 2>&1; then
+    if run_with_timeout 25 "${COLAB_BIN}" exec -s "${COLAB_SESSION}" --timeout 20 <<< "$1" >/dev/null 2>&1; then
       return 0
     fi
     echo "[local] Esperando que el kernel de Colab termine de iniciar (intento ${attempt}/4)..."
     sleep 3
     attempt=$((attempt + 1))
   done
-  timeout 30 "${COLAB_BIN}" exec -s "${COLAB_SESSION}" --timeout 25 <<< "$1" >/dev/null
+  run_with_timeout 30 "${COLAB_BIN}" exec -s "${COLAB_SESSION}" --timeout 25 <<< "$1" >/dev/null
 }
 
 exec_with_retry "import os; os.makedirs('${REMOTE_DIR}', exist_ok=True)"
@@ -333,10 +338,11 @@ done
 
 # Iniciar sincronización de métricas hacia llama-panel si existe ~/.cache/llama-panel (o SYNC_LLAMA_PANEL_METRICS=1)
 if [[ -f "${SCRIPT_DIR}/strata_metrics_sync.py" ]] && [[ "${SYNC_LLAMA_PANEL_METRICS:-0}" == "1" || -d "${HOME}/.cache/llama-panel" ]]; then
+  GPU_LABEL="$(tr '[:upper:]' '[:lower:]' <<< "${COLAB_GPU}")"
   python3 "${SCRIPT_DIR}/strata_metrics_sync.py" \
     --url "http://127.0.0.1:${PROXY_PORT}/metrics" \
-    --port-label "colab-${COLAB_GPU,,}" \
-    --model-name "qwen4-35b-a3b-${MODEL_PACK}-${COLAB_GPU,,}" \
+    --port-label "colab-${GPU_LABEL}" \
+    --model-name "qwen4-35b-a3b-${MODEL_PACK}-${GPU_LABEL}" \
     --interval 5 >/dev/null 2>&1 &
   METRICS_PID=$!
 fi
