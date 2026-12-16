@@ -39,6 +39,7 @@ HF_TOKEN="${HF_TOKEN:-}"
 # Versiones fijas (ver README > "Versiones fijas"). "latest" / "main" vuelven al comportamiento flotante.
 STRATA_VERSION="${STRATA_VERSION:-0.2.32}"
 HF_REVISIONS="${HF_REVISIONS:-pinned}"
+PREPARED_REPO="${PREPARED_REPO:-}"
 PIP_DEPS=(huggingface_hub==2.7.0 hf_xet==1.8.2 aiohttp==3.14.5)
 
 MODEL_DIR="${MODEL_DIR:-/content/models/qwen4}"
@@ -333,6 +334,82 @@ if [[ "${PLE_EN_RAM}" == "auto" ]]; then
   fi
 fi
 
+# Modelo ya preparado (PREPARED_REPO, lo sube subir_preparado.sh): baja la copia que Strata arma para el motor (~65 s) y
+# el pack (~23 s) en vez del shard original. Strata igual pide el original, pero solo mira su tamaño, el encabezado y el
+# primer y último MB: alcanza con un archivo hueco con esas partes reales.
+# OJO: si Strata rearmara la copia desde el archivo hueco, saldría un modelo con pesos en cero y sin error. Por eso se
+# comprueba antes que la reconozca (si no, baja el original) y después que no la haya tocado.
+PREP_DIR="/content/models/qwen4-35b-a3b/prepared/GSQ-RCO-IQ3_S"
+PREP_TRUNK="${PREP_DIR}/trunk40-GSQ-RCO-IQ3_S.gguf"
+PREP_HUELLA=""
+
+bajar_preparado() {
+  local tmp=/content/preparado-tmp f="${MODEL_DIR}/${FILE_PACK}" pack="/content/packs/${PACK_SLUG}"
+  if [[ ! -f "${PREP_TRUNK}" ]]; then
+    [[ ! -e "${PREP_DIR}" && ! -e "${pack}" ]] || return 1
+    HF_LOCAL_DIR="${tmp}" hf_dl "${PREPARED_REPO}" --include "prepared/*" --include "pack/*" || return 1
+    mkdir -p "$(dirname "${PREP_DIR}")" /content/packs || return 1
+    mv "${tmp}/prepared" "${PREP_DIR}" || return 1
+    mv "${tmp}/pack" "${pack}" || return 1
+  fi
+  if [[ "$(tam "${f}")" != "$((SHARD1_BYTES + 32))" ]]; then
+    python3 - "${HF_REPO}" "$(hf_revision "${HF_REPO}")" "${FILE_PACK}" "${SHARD1_BYTES}" "${f}" <<'PYEOF' || return 1
+import sys, urllib.request
+repo, rev, nombre, n, destino = sys.argv[1:]
+n = int(n)
+url = f"https://huggingface.co/{repo}/resolve/{rev}/{nombre}"
+
+def rango(a, b):
+    req = urllib.request.Request(url, headers={"Range": f"bytes={a}-{b}"})
+    datos = urllib.request.urlopen(req, timeout=120).read()
+    assert len(datos) == b - a + 1
+    return datos
+
+with open(destino, "wb") as f:
+    f.write(rango(0, (64 << 20) - 1))
+    f.seek(n - (2 << 20))
+    f.write(rango(n - (2 << 20), n - 1))
+    f.truncate(n + 32)
+PYEOF
+  fi
+  python3 - "${f}" "${PREP_TRUNK}" "${pack}" "${PREP_DIR}/mtp-rt-blk40" <<'PYEOF'
+import hashlib, json, os, sys
+shard, trunk, pack, mtp = sys.argv[1:]
+
+def identidad(ruta):  # igual que source_identity() en strata_control/prepared_files.py
+    n = os.path.getsize(ruta)
+    h = hashlib.sha256(str(n).encode())
+    with open(ruta, "rb") as f:
+        h.update(f.read(1 << 20))
+        f.seek(n - (1 << 20))
+        h.update(f.read(1 << 20))
+    return n, h.hexdigest()
+
+def origen(sello):
+    with open(sello) as f:
+        s = json.load(f)["source"]
+    return s["size"], s["digest"]
+
+ok = (origen(trunk + ".prepared.json") == identidad(shard)
+      and origen(pack + "/.strata-prepared.json") == identidad(trunk)
+      and all(os.path.isfile(x) for x in (pack + "/native_experts.txt", pack + "/tokenizer/vocab.json", mtp + "/dense.bin")))
+sys.exit(0 if ok else 1)
+PYEOF
+}
+
+bajar_modelo() {
+  if [[ -n "${PREPARED_REPO}" && "${MODEL_PACK}" == "iq3s-abliterated" ]]; then
+    if bajar_preparado; then
+      touch /tmp/modelo_preparado
+      etapa "Modelo preparado descargado."
+      return 0
+    fi
+    echo "[bootstrap] ADVERTENCIA: no se pudo usar ${PREPARED_REPO}; bajo el modelo original." >&2
+    rm -f "${MODEL_DIR}/${FILE_PACK}"
+  fi
+  bajar_con_relleno "${HF_REPO}" "${FILE_PACK}" "${MODEL_DIR}" "${SHARD1_BYTES}"
+}
+
 PLE_DIR="${MODEL_DIR}"
 if [[ "${PLE_EN_RAM}" == "1" ]]; then
   PLE_DIR="${PLE_RAM_DIR}"
@@ -341,7 +418,8 @@ fi
 DL_START="$(date +%s)"
 if [[ "${PACK_FORMAT}" == "gguf" ]]; then
   DL_PIDS=()
-  bajar_con_relleno "${HF_REPO}" "${FILE_PACK}" "${MODEL_DIR}" "${SHARD1_BYTES}" &
+  rm -f /tmp/modelo_preparado
+  bajar_modelo &
   DL_PIDS+=($!)
   bajar_con_relleno "${HF_PLE_REPO}" "${FILE_PLE}" "${PLE_DIR}" "${PLE_BYTES}" &
   DL_PIDS+=($!)
@@ -419,7 +497,9 @@ if [[ ! -f "${MODEL_DIR}/tokenizer/tokenizer.json" && ! -f "${MODEL_DIR}/tokeniz
 fi
 # Strata busca el tokenizer en /content/packs/<slug>/tokenizer cuando corre desde /content
 mkdir -p "/content/packs/${PACK_SLUG}"
-ln -sfn "${MODEL_DIR}/tokenizer" "/content/packs/${PACK_SLUG}/tokenizer"
+if [[ ! -d "/content/packs/${PACK_SLUG}/tokenizer" || -L "/content/packs/${PACK_SLUG}/tokenizer" ]]; then
+  ln -sfn "${MODEL_DIR}/tokenizer" "/content/packs/${PACK_SLUG}/tokenizer"
+fi
 ls -lh "${MODEL_DIR}/${FILE_PACK}" "${MODEL_DIR}/${FILE_PLE}" "${MODEL_DIR}/tokenizer/tokenizer.json"
 
 # Intentar desbloquear RLIMIT_MEMLOCK si el contenedor lo permite (Strata usa --ple-io ram automáticamente)
@@ -502,6 +582,9 @@ echo "[bootstrap] Comando Strata: ${STRATA_ARGV[*]}"
 if [[ "${PACK_FORMAT}" == "gguf" ]]; then
   quitar_relleno_ple &
 fi
+if [[ -f /tmp/modelo_preparado ]]; then
+  PREP_HUELLA="$(stat -c '%i %Y %s' "${PREP_TRUNK}")"
+fi
 set +e
 "${STRATA_ARGV[@]}" 2>&1 | con_tiempo | tee -a "${STRATA_LOG}"
 LAUNCH_RC=${PIPESTATUS[0]}
@@ -512,6 +595,11 @@ if [[ "${LAUNCH_RC}" -ne 0 ]]; then
   echo "[bootstrap] --- strata launch --help (primeras 60 líneas) ---" >&2
   head -n 60 /tmp/strata_launch_help.txt >&2 || true
   exit "${LAUNCH_RC}"
+fi
+if [[ -n "${PREP_HUELLA}" && "$(stat -c '%i %Y %s' "${PREP_TRUNK}")" != "${PREP_HUELLA}" ]]; then
+  echo "[bootstrap] ERROR: Strata rearmó el modelo desde el archivo hueco: no sirve. Vaciá PREPARED_REPO o volvé a subirlo." >&2
+  strata launch --stop || true
+  exit 1
 fi
 
 # Esperar a que Strata responda en /v1/models
