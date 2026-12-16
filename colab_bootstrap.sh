@@ -42,6 +42,8 @@ HF_REVISIONS="${HF_REVISIONS:-pinned}"
 PIP_DEPS=(huggingface_hub==2.7.0 hf_xet==1.8.2 aiohttp==3.14.5)
 
 MODEL_DIR="${MODEL_DIR:-/content/models/qwen4}"
+PLE_EN_RAM="${PLE_EN_RAM:-auto}"
+PLE_RAM_DIR="/dev/shm/qwen4-ple"
 STRATA_LOG="${STRATA_LOG:-/tmp/strata.log}"
 
 PACK_FORMAT="strata"
@@ -263,11 +265,11 @@ hf_dl() {
   rev="$(hf_revision "$1")"
   shift
   if command -v huggingface-cli >/dev/null 2>&1; then
-    huggingface-cli download "${repo}" "$@" --revision "${rev}" --local-dir "${MODEL_DIR}"
+    huggingface-cli download "${repo}" "$@" --revision "${rev}" --local-dir "${HF_LOCAL_DIR:-${MODEL_DIR}}"
   elif command -v hf >/dev/null 2>&1; then
-    hf download "${repo}" "$@" --revision "${rev}" --local-dir "${MODEL_DIR}"
+    hf download "${repo}" "$@" --revision "${rev}" --local-dir "${HF_LOCAL_DIR:-${MODEL_DIR}}"
   else
-    python3 - "${repo}" "${MODEL_DIR}" "${rev}" "$@" <<'PYEOF'
+    python3 - "${repo}" "${HF_LOCAL_DIR:-${MODEL_DIR}}" "${rev}" "$@" <<'PYEOF'
 import os, sys
 from huggingface_hub import snapshot_download
 repo, local_dir, rev = sys.argv[1:4]
@@ -279,7 +281,7 @@ PYEOF
 
 # Calcula el SHA-256 de la tabla PLE apenas baja. Si es el archivo oficial, deja la marca `.done` que Strata escribe tras
 # su propia verificación, así no vuelve a leer los 21.8 GB. Si no coincide, Strata verifica como siempre.
-# Hay que esperarla antes de lanzar Strata: en paralelo compiten por el disco y el arranque tarda más (517 s contra 479 s).
+# Si está en disco hay que esperarla antes de lanzar Strata: compiten y el arranque tarda más (517 s contra 479 s).
 # El shard del modelo abliterated no lleva marca: no es el archivo que Strata tiene registrado.
 verificar_ple() {
   local esperado="" real
@@ -303,10 +305,30 @@ verificar_ple() {
 }
 
 bajar_ple() {
-  hf_dl "${HF_PLE_REPO}" --include "${FILE_PLE}"
-  etapa "Tabla PLE descargada; verificando SHA-256..."
-  verificar_ple
+  if [[ "${PLE_EN_RAM}" == "1" ]]; then
+    HF_LOCAL_DIR="${PLE_RAM_DIR}" hf_dl "${HF_PLE_REPO}" --include "${FILE_PLE}"
+    mkdir -p "$(dirname "${MODEL_DIR}/${FILE_PLE}")"
+    ln -sfn "${PLE_RAM_DIR}/${FILE_PLE}" "${MODEL_DIR}/${FILE_PLE}"
+    etapa "Tabla PLE descargada en RAM; verificando SHA-256 en segundo plano..."
+    verificar_ple &  # desde RAM no compite por el disco con Strata
+  else
+    hf_dl "${HF_PLE_REPO}" --include "${FILE_PLE}"
+    etapa "Tabla PLE descargada; verificando SHA-256..."
+    verificar_ple
+  fi
 }
+
+# La tabla PLE Q8_0 (21.8 GB) va directo a /dev/shm si entra: el disco de Colab lee a ~360 MB/s y Strata igual la quiere
+# entera en RAM. El motor la mapea desde ahí (--ple-io mmap) en vez de copiarla, así que no ocupa el doble.
+if [[ "${PLE_EN_RAM}" == "auto" ]]; then
+  PLE_EN_RAM=0
+  if [[ "${FILE_PLE}" == "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf" ]]; then
+    SHM_LIBRE_MB="$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2 {print $4}')"
+    if [[ -f "${PLE_RAM_DIR}/${FILE_PLE}" || "${SHM_LIBRE_MB:-0}" -ge 23000 ]]; then
+      PLE_EN_RAM=1
+    fi
+  fi
+fi
 
 DL_START="$(date +%s)"
 if [[ "${PACK_FORMAT}" == "gguf" ]]; then
@@ -444,6 +466,9 @@ build_strata_cmd() {
   fi
   if [[ -n "${kv_resident}" ]]; then
     STRATA_ARGV+=(--set "kv-resident=${kv_resident}")
+  fi
+  if [[ "${PLE_EN_RAM}" == "1" ]]; then
+    STRATA_ARGV+=(--set "ple-io=mmap")
   fi
   if [[ "${PACK_FORMAT}" == "strata" ]]; then
     STRATA_ARGV+=(--ple "${PLE_QUANT}")

@@ -56,21 +56,22 @@ Límites: una corrida en frío y una en caliente por config, thinking off, sin a
 
 ## Arranque en frío
 
-2026-12-15, `iq3s-abliterated`, Strata 0.2.32, una corrida por variante. Segundos desde el inicio del bootstrap.
+2026-12-15/16, `iq3s-abliterated`, Strata 0.2.32, una corrida por variante. Segundos desde el inicio del bootstrap.
 
-| Hito | PLE verificada antes de lanzar (elegida) | PLE verificada en paralelo (descartada) |
-| --- | --- | --- |
-| Strata y motor instalados (en segundo plano) | 53 | 47 |
-| Pesos descargados | ~119 | 113 |
-| PLE verificada | 187 | 239 |
-| `strata launch` empieza a verificar | 194 | 120 |
-| Modelo preparado | 351 | 416 |
-| **Respondiendo** | **479** | 517 |
+| Hito | **PLE en RAM (elegida)** | PLE en disco, verificada antes de lanzar | PLE en disco, verificada en paralelo |
+| --- | --- | --- | --- |
+| Strata y motor instalados (en segundo plano) | 61 | 53 | 47 |
+| Pesos descargados | 57 | ~119 | 113 |
+| PLE verificada | 98 (en segundo plano) | 187 | 239 |
+| `strata launch` empieza a verificar | 68 | 194 | 120 |
+| Modelo preparado | 256 | 351 | 416 |
+| **Respondiendo** | **325** | 479 | 517 |
 
-La segunda corrida fue en la misma VM, tras borrar modelo, Strata y motor. Antes de solapar etapas, el arranque tardaba
-unos 11-12 min (estimado a partir de los procesos, sin marcas de tiempo).
+- Las corridas de 325 s y 517 s reusaron una VM, tras borrar modelo, Strata y motor. Antes de solapar etapas, el
+  arranque tardaba unos 11-12 min (estimado, sin marcas de tiempo).
+- La red varía: otra corrida con la PLE en disco tardó 691 s porque la descarga llevó 393 s.
+- Velocidad con la PLE en RAM (`--ple-io mmap`), 1 chat, 13-15K tokens: prefill 2.300-2.450 tok/s, decode 105-109 tok/s
+  en el primer turno y 120-135 tok/s en el segundo. No se corrió el mismo test con la PLE en disco.
 
-Límites medidos en la VM: disco ~360 MB/s, SHA-256 ~367 MB/s por hilo (CPU sin SHA-NI). Strata vuelve a leer el shard
-abliterated para verificarlo porque no figura entre los archivos que conoce.
-
-Idea sin probar: bajar la tabla PLE a `/dev/shm` (26 GB) y leerla con `--ple-io mmap`, para no pasar por el disco.
+Límites medidos en la VM: disco ~360 MB/s. Strata hashea el shard de 16,6 GB en un solo hilo a ~200 MB/s (~85 s) y
+escribe otra copia de 16 GB para el motor. El modelo, la copia y la PLE suman ~54,5 GB: no entran todos en los 53 GB de RAM.
