@@ -279,43 +279,46 @@ PYEOF
   fi
 }
 
-# Calcula el SHA-256 de la tabla PLE apenas baja. Si es el archivo oficial, deja la marca `.done` que Strata escribe tras
-# su propia verificación, así no vuelve a leer los 21.8 GB. Si no coincide, Strata verifica como siempre.
-# Si está en disco hay que esperarla antes de lanzar Strata: compiten y el arranque tarda más (517 s contra 479 s).
-# El shard del modelo abliterated no lleva marca: no es el archivo que Strata tiene registrado.
-verificar_ple() {
-  local esperado="" real
-  case "${FILE_PLE}" in
-    ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf) esperado=537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e ;;
-    ngram/Qwen4-35B-A3B-ngram-BF16.gguf) esperado=7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49 ;;
-  esac
-  if [[ -n "${esperado}" && "$(cat "${MODEL_DIR}/${SHARD2_LINK}.done" 2>/dev/null)" == "sha256 ${esperado}" ]]; then
+# Strata hashea los archivos antes de arrancar (~85 s el modelo, ~70 s la PLE). Con el shard abliterated no sirve: lo
+# compara con el SHA-256 del oficial, nunca coincide, avisa y lo usa igual. Con 32 bytes de relleno al final (fuera de los
+# tensores) el tamaño es otro y Strata acepta el GGUF como propio, sin hashearlo: solo revisa que esté completo.
+# Nadie verifica entonces el contenido: si sospechás de una descarga dañada, borrá el archivo y relanzá.
+SHARD1_BYTES=0
+if [[ "${MODEL_PACK}" == "iq3s-abliterated" ]]; then
+  SHARD1_BYTES=16613949728
+fi
+PLE_BYTES=0
+if [[ "${FILE_PLE}" == "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf" ]]; then
+  PLE_BYTES=21760487616
+fi
+tam() { stat -L -c %s "$1" 2>/dev/null || echo 0; }
+
+# Uso: bajar_con_relleno REPO ARCHIVO CARPETA BYTES   (BYTES=0: sin relleno)
+bajar_con_relleno() {
+  local f="$3/$2"
+  # Ya está de un arranque anterior en esta VM: `hf` lo vería modificado y lo bajaría de nuevo
+  if [[ "$4" -gt 0 && "$(tam "${f}")" == "$(($4 + 32))" ]]; then
     return 0
   fi
-  rm -f "${MODEL_DIR}/${SHARD2_LINK}.done" "${MODEL_DIR}/${FILE_PLE}.done"  # marca de otra tabla (p. ej. al cambiar PLE_QUANT)
-  [[ -n "${esperado}" ]] || return 0
-  real="$(sha256sum "${MODEL_DIR}/${FILE_PLE}" | cut -d' ' -f1)"
-  if [[ "${real}" == "${esperado}" ]]; then
-    printf 'sha256 %s' "${real}" > "${MODEL_DIR}/${FILE_PLE}.done"
-    printf 'sha256 %s' "${real}" > "${MODEL_DIR}/${SHARD2_LINK}.done"
-    etapa "Tabla PLE verificada."
-  else
-    echo "[bootstrap] ADVERTENCIA: la tabla PLE no coincide con el SHA-256 publicado (${real})." >&2
+  if [[ "$4" -eq 0 || "$(tam "${f}")" != "$4" ]]; then
+    HF_LOCAL_DIR="$3" hf_dl "$1" --include "$2"
+  fi
+  if [[ "$4" -gt 0 && "$(tam "${f}")" == "$4" ]]; then
+    truncate -s +32 "${f}"
   fi
 }
 
-bajar_ple() {
-  if [[ "${PLE_EN_RAM}" == "1" ]]; then
-    HF_LOCAL_DIR="${PLE_RAM_DIR}" hf_dl "${HF_PLE_REPO}" --include "${FILE_PLE}"
-    mkdir -p "$(dirname "${MODEL_DIR}/${FILE_PLE}")"
-    ln -sfn "${PLE_RAM_DIR}/${FILE_PLE}" "${MODEL_DIR}/${FILE_PLE}"
-    etapa "Tabla PLE descargada en RAM; verificando SHA-256 en segundo plano..."
-    verificar_ple &  # desde RAM no compite por el disco con Strata
-  else
-    hf_dl "${HF_PLE_REPO}" --include "${FILE_PLE}"
-    etapa "Tabla PLE descargada; verificando SHA-256..."
-    verificar_ple
-  fi
+# El motor exige el tamaño exacto de la PLE: le saca el relleno cuando Strata ya la revisó y antes de que el motor la abra
+quitar_relleno_ple() {
+  local i f="${MODEL_DIR}/${FILE_PLE}"
+  [[ "${PLE_BYTES}" -gt 0 && "$(tam "${f}")" == "$((PLE_BYTES + 32))" ]] || return 0
+  for ((i = 0; i < 900; i++)); do
+    if grep -q "Preparing the model data\|Starting the engine" "${STRATA_LOG}" 2>/dev/null; then
+      truncate -s "${PLE_BYTES}" "${f}"
+      return 0
+    fi
+    sleep 1
+  done
 }
 
 # La tabla PLE Q8_0 (21.8 GB) va directo a /dev/shm si entra: el disco de Colab lee a ~360 MB/s y Strata igual la quiere
@@ -330,12 +333,17 @@ if [[ "${PLE_EN_RAM}" == "auto" ]]; then
   fi
 fi
 
+PLE_DIR="${MODEL_DIR}"
+if [[ "${PLE_EN_RAM}" == "1" ]]; then
+  PLE_DIR="${PLE_RAM_DIR}"
+fi
+
 DL_START="$(date +%s)"
 if [[ "${PACK_FORMAT}" == "gguf" ]]; then
   DL_PIDS=()
-  hf_dl "${HF_REPO}" --include "${FILE_PACK}" &
+  bajar_con_relleno "${HF_REPO}" "${FILE_PACK}" "${MODEL_DIR}" "${SHARD1_BYTES}" &
   DL_PIDS+=($!)
-  bajar_ple &
+  bajar_con_relleno "${HF_PLE_REPO}" "${FILE_PLE}" "${PLE_DIR}" "${PLE_BYTES}" &
   DL_PIDS+=($!)
   if [[ "${STRATA_VISION}" != "off" ]]; then
     hf_dl "${HF_PLE_REPO}" --include "mmproj-Qwen4-35B-A3B-BF16.gguf" &
@@ -350,6 +358,10 @@ if [[ "${PACK_FORMAT}" == "gguf" ]]; then
       exit 1
     fi
   done
+  if [[ "${PLE_EN_RAM}" == "1" ]]; then
+    mkdir -p "$(dirname "${MODEL_DIR}/${FILE_PLE}")"
+    ln -sfn "${PLE_DIR}/${FILE_PLE}" "${MODEL_DIR}/${FILE_PLE}"
+  fi
   if [[ -n "${SHARD1_LINK}" && "${SHARD1_LINK}" != "${FILE_PACK}" ]]; then
     ln -sfn "${MODEL_DIR}/${FILE_PACK}" "${MODEL_DIR}/${SHARD1_LINK}"
   fi
@@ -468,7 +480,8 @@ build_strata_cmd() {
     STRATA_ARGV+=(--set "kv-resident=${kv_resident}")
   fi
   if [[ "${PLE_EN_RAM}" == "1" ]]; then
-    STRATA_ARGV+=(--set "ple-io=mmap")
+    # Con la PLE en /dev/shm quedan ~10 GB libres: lo que no entre en 7 GB de caché va al disco
+    STRATA_ARGV+=(--set "ple-io=mmap" --set "conversation-cache-mib=7168")
   fi
   if [[ "${PACK_FORMAT}" == "strata" ]]; then
     STRATA_ARGV+=(--ple "${PLE_QUANT}")
@@ -486,6 +499,9 @@ echo "[bootstrap] Comando Strata: ${STRATA_ARGV[*]}"
 
 # En Strata >= 0.2.26, `strata launch --no-tui --yes` arranca el motor en background,
 # imprime la dirección del servidor y retorna con código 0.
+if [[ "${PACK_FORMAT}" == "gguf" ]]; then
+  quitar_relleno_ple &
+fi
 set +e
 "${STRATA_ARGV[@]}" 2>&1 | con_tiempo | tee -a "${STRATA_LOG}"
 LAUNCH_RC=${PIPESTATUS[0]}

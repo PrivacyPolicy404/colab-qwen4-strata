@@ -23,7 +23,7 @@ Esta máquina cuenta con un worker remoto de alto rendimiento corriendo **Qwen4-
   * Podés despachar **2 a 4 subagentes en paralelo** para amortizar el costo por hora de la VM.
   * Necesitás contexto largo (**hasta 256K tokens**) o visión (`mmproj-BF16`) sin saturar la GPU local.
 * **NO encender la L4 cuando:**
-  * Es una única consulta trivial de 5 segundos (el arranque en frío demora ~5–6 min y gasta ~0.25 CU).
+  * Es una única consulta trivial de 5 segundos (el arranque en frío demora ~4 min y gasta ~0.2 CU).
   * El trabajo implica código confidencial sujeto a políticas estrictas de residencia de datos (corre en cuenta personal de Google Colab).
 
 ## 2. Especificaciones y Rendimiento Esperado (Medido en L4)
@@ -37,7 +37,7 @@ Esta máquina cuenta con un worker remoto de alto rendimiento corriendo **Qwen4-
 | **Visión** | **Activa** (`input_modalities: ["text", "image"]`, `mmproj-BF16`) |
 | **Concurrencia** | **1 request activo a la vez** (`--parallel 1`) + **caché de 4 conversaciones**: hasta 4 workers en paralelo reusan 92–99% del prompt por turno |
 | **Expertos en VRAM** | **100%** (`10,240 / 10,240`, `~18.6–19.4 / 22.3 GiB` útiles) |
-| **Arranque en frío** | ~5–6 min (descarga ~1 min + verificación y preparación ~3 min + carga ~1 min; más si la descarga viene lenta) |
+| **Arranque en frío** | ~4 min (descarga ~1 min + preparación ~2 min + carga ~1 min; más si la descarga viene lenta) |
 | **Prefill (warm)** | ~1,300–2,150 tok/s (11K tokens en ~5–6s) |
 | **Decode (warm)** | ~50–80 tok/s en prompts cortos; 82–136 tok/s con 4 workers reales de 29K–48K tokens (60–92% aceptación MTP) |
 | **Costo real** | **~2.73 CU/hora de reloj** (Colab cobra tiempo de VM, NO tokens) |
@@ -60,7 +60,7 @@ curl -fsS --max-time 2 http://127.0.0.1:8080/_watchdog/status
   python3 -c 'import os, sys; os.getpgrp() == os.getpid() and os.fork() and os._exit(0); os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
     __REPO_DIR__/launch_local.sh > /tmp/colab-qwen4-strata.log 2>&1 < /dev/null &
   ```
-  Esperar hasta que `http://127.0.0.1:8080/v1/models` responda (típico: ~5–6 min en frío). Monitorear avance en `/tmp/colab-qwen4-strata.log`.
+  Esperar hasta que `http://127.0.0.1:8080/v1/models` responda (típico: ~4 min en frío). Monitorear avance en `/tmp/colab-qwen4-strata.log`.
   * *Troubleshooting `HTTP 503` al asignar L4:* el frontend de Google corta la asignación a los ~30 s. `launch_local.sh` ya reintenta con backoff (`COLAB_CLI_ASSIGN_RETRIES=3`, 10/20/40 s); **no** agregues loops propios, pueden gatillar rate-limit de la cuenta. Si igual falla, pedile al usuario que conecte una **GPU L4** desde `https://colab.research.google.com` (*Entorno de ejecución → Cambiar tipo*) y volvé a correr `launch_local.sh`: adopta ese runtime como `qwen4-strata-l4`. Esto también sirve para aceptar los términos si es la primera vez que la cuenta usa GPU paga.
   * **Ojo con la adopción:** el launcher adopta cualquier runtime del tipo de GPU pedido que esté activo en la cuenta y no esté registrado en el CLI, y `colab stop` o el watchdog lo apagan al terminar. Si el usuario tiene otro notebook corriendo en una L4, avisale antes de lanzar.
 * **Para sesión interactiva humana con Pi:** correr `cpi` (o `cpi -c`).
